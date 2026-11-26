@@ -1,0 +1,306 @@
+import { and, eq, gt, sql } from "drizzle-orm";
+import { DateTime } from "luxon";
+import { z } from "zod";
+import { db as defaultDb, schema, type Db } from "@/db";
+import { loadSlots, NotFoundError, type Deps as LoadDeps } from "@/lib/availability/load";
+import { decryptSecret } from "@/lib/crypto";
+import {
+  createCalendarEvent,
+  setEventGuests,
+  type CreatedEvent,
+  type GuestInput,
+} from "@/lib/google";
+
+const { users, eventTypes, bookings, attendees, calendarConnections } = schema;
+
+export class SlotUnavailableError extends Error {}
+export class AlreadyBookedError extends Error {}
+export class TooManyBookingsError extends Error {}
+export class CalendarError extends Error {}
+export class ValidationError extends Error {
+  constructor(public fields: Record<string, string>) {
+    super("Dati non validi");
+  }
+}
+
+export const MAX_ACTIVE_BOOKINGS_PER_EMAIL = 3;
+
+export type GoogleClient = {
+  createEvent: (a: {
+    refreshToken: string;
+    calendarId: string;
+    title: string;
+    description?: string | null;
+    start: Date;
+    end: Date;
+    timezone: string;
+    guests: GuestInput[];
+    requestId: string;
+  }) => Promise<CreatedEvent>;
+  setGuests: (a: { refreshToken: string; calendarId: string; eventId: string; guests: GuestInput[] }) => Promise<void>;
+};
+
+const realGoogle: GoogleClient = {
+  createEvent: (a) => createCalendarEvent({ ...a, refreshToken: decryptSecret(a.refreshToken) }),
+  setGuests: (a) => setEventGuests({ ...a, refreshToken: decryptSecret(a.refreshToken) }),
+};
+
+export type BookingDeps = LoadDeps & { google?: GoogleClient };
+
+const Input = z.object({
+  hostSlug: z.string().min(1),
+  eventSlug: z.string().min(1),
+  start: z.date(),
+  name: z.string().trim().min(1, "Inserisci il nome").max(120),
+  email: z.string().trim().toLowerCase().email("Email non valida").max(200),
+  answers: z.record(z.string(), z.union([z.string(), z.boolean()])).default({}),
+});
+export type BookingInput = z.input<typeof Input>;
+
+export type BookingResult = {
+  bookingId: string;
+  manageToken: string;
+  start: string;
+  end: string;
+  meetUrl: string | null;
+  hostName: string;
+  eventTitle: string;
+};
+
+/** Codice SQLSTATE dell'errore Postgres, anche se avvolto da Drizzle (`cause`). */
+function pgCode(e: unknown): string | undefined {
+  for (let cur: unknown = e, i = 0; cur && i < 5; i++) {
+    const code = (cur as { code?: unknown }).code;
+    if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return code;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
+const EXCLUSION_VIOLATION = "23P01";
+const UNIQUE_VIOLATION = "23505";
+
+function cleanAnswers(
+  fields: schema.CustomField[],
+  raw: Record<string, string | boolean>,
+): Record<string, string | boolean> {
+  const out: Record<string, string | boolean> = {};
+  const errors: Record<string, string> = {};
+  for (const f of fields) {
+    const v = raw[f.key];
+    if (f.type === "checkbox") {
+      const checked = v === true || v === "true";
+      if (f.required && !checked) errors[f.key] = "Campo obbligatorio";
+      out[f.key] = checked;
+      continue;
+    }
+    const text = typeof v === "string" ? v.trim().slice(0, 2000) : "";
+    if (!text) {
+      if (f.required) errors[f.key] = "Campo obbligatorio";
+      continue;
+    }
+    if (f.type === "select" && !(f.options ?? []).includes(text)) {
+      errors[f.key] = "Scelta non valida";
+      continue;
+    }
+    out[f.key] = text;
+  }
+  if (Object.keys(errors).length) throw new ValidationError(errors);
+  return out;
+}
+
+export async function createBooking(raw: BookingInput, deps: BookingDeps = {}): Promise<BookingResult> {
+  const parsed = Input.safeParse(raw);
+  if (!parsed.success) {
+    const fields: Record<string, string> = {};
+    for (const i of parsed.error.issues) fields[String(i.path[0] ?? "form")] = i.message;
+    throw new ValidationError(fields);
+  }
+  const input = parsed.data;
+  const db: Db = deps.db ?? defaultDb;
+  const google = deps.google ?? realGoogle;
+
+  const host = await db.query.users.findFirst({ where: eq(users.slug, input.hostSlug) });
+  if (!host) throw new NotFoundError("Host non trovato");
+  const event = await db.query.eventTypes.findFirst({
+    where: and(eq(eventTypes.ownerId, host.id), eq(eventTypes.slug, input.eventSlug), eq(eventTypes.active, true)),
+  });
+  if (!event) throw new NotFoundError("Evento non trovato");
+
+  const answers = cleanAnswers(event.customFields, input.answers);
+
+  // 1) Lo slot deve essere uno di quelli che il motore offre ORA (include il calendario Google).
+  const day = DateTime.fromJSDate(input.start, { zone: host.timezone }).toISODate()!;
+  const offered = await loadSlots(input.hostSlug, input.eventSlug, { from: day, to: day }, deps);
+  const slot = offered.slots.find((s) => s.start === input.start.toISOString());
+  if (!slot || slot.seatsLeft <= 0) throw new SlotUnavailableError("Slot non più disponibile");
+  const end = new Date(slot.end);
+
+  // 2) Anti-abuso: poche prenotazioni future attive per la stessa email con lo stesso host.
+  const [{ n }] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(attendees)
+    .innerJoin(bookings, eq(bookings.id, attendees.bookingId))
+    .where(
+      and(
+        eq(bookings.hostId, host.id),
+        eq(attendees.email, input.email),
+        eq(attendees.status, "confirmed"),
+        eq(bookings.status, "confirmed"),
+        gt(bookings.startsAt, deps.now ?? new Date()),
+      ),
+    );
+  if (n >= MAX_ACTIVE_BOOKINGS_PER_EMAIL) throw new TooManyBookingsError("Troppe prenotazioni attive");
+
+  // 3) Scrittura atomica. Il vincolo di esclusione del DB è l'ultima difesa dalle doppie prenotazioni.
+  let bookingId = "";
+  let attendeeId = "";
+  let manageToken = "";
+  let joined = false;
+  let existingGoogle: { googleEventId: string | null; meetUrl: string | null } = { googleEventId: null, meetUrl: null };
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await db.transaction(async (tx) => {
+        let booking: { id: string; googleEventId: string | null; meetUrl: string | null } | undefined;
+        joined = false;
+
+        if (event.capacity > 1) {
+          // Webinar: si entra in uno slot esistente se c'è posto (riga bloccata per evitare overbooking).
+          const [existing] = await tx
+            .select({ id: bookings.id, googleEventId: bookings.googleEventId, meetUrl: bookings.meetUrl })
+            .from(bookings)
+            .where(and(eq(bookings.eventTypeId, event.id), eq(bookings.startsAt, input.start), eq(bookings.status, "confirmed")))
+            .for("update");
+          if (existing) {
+            const [{ taken }] = await tx
+              .select({ taken: sql<number>`count(*)::int` })
+              .from(attendees)
+              .where(and(eq(attendees.bookingId, existing.id), eq(attendees.status, "confirmed")));
+            if (taken >= event.capacity) throw new SlotUnavailableError("Posti esauriti");
+            booking = existing;
+            joined = true;
+          }
+        }
+
+        if (!booking) {
+          const [created] = await tx
+            .insert(bookings)
+            .values({ eventTypeId: event.id, hostId: host.id, startsAt: input.start, endsAt: end })
+            .returning({ id: bookings.id, googleEventId: bookings.googleEventId, meetUrl: bookings.meetUrl });
+          booking = created;
+        }
+
+        // Se l'iscritto aveva annullato prima, riattiva la riga invece di duplicarla.
+        const [prev] = await tx
+          .select()
+          .from(attendees)
+          .where(and(eq(attendees.bookingId, booking.id), eq(attendees.email, input.email)));
+        if (prev && prev.status === "confirmed") throw new AlreadyBookedError("Già prenotato");
+        const [att] = prev
+          ? await tx.update(attendees).set({ status: "confirmed", name: input.name, answers }).where(eq(attendees.id, prev.id)).returning()
+          : await tx.insert(attendees).values({ bookingId: booking.id, name: input.name, email: input.email, answers }).returning();
+
+        bookingId = booking.id;
+        attendeeId = att.id;
+        manageToken = att.manageToken;
+        existingGoogle = { googleEventId: booking.googleEventId, meetUrl: booking.meetUrl };
+      });
+      break;
+    } catch (e) {
+      const code = pgCode(e);
+      if (code === EXCLUSION_VIOLATION) {
+        // Webinar: un altro iscritto ha creato lo slot un attimo prima di noi -> riprova come "entra".
+        if (event.capacity > 1 && attempt < 2) continue;
+        throw new SlotUnavailableError("Slot appena occupato");
+      }
+      if (code === UNIQUE_VIOLATION) throw new AlreadyBookedError("Già prenotato");
+      throw e;
+    }
+  }
+
+  // 4) Evento Google con Meet. Se l'host ha il calendario collegato e Google fallisce, annulliamo:
+  //    una prenotazione assente dal calendario dell'host è un conflitto in attesa di succedere.
+  const connection = await db.query.calendarConnections.findFirst({ where: eq(calendarConnections.userId, host.id) });
+  let meetUrl: string | null = existingGoogle.meetUrl;
+
+  if (connection) {
+    try {
+      if (joined && existingGoogle.googleEventId) {
+        const rows = await db
+          .select({ email: attendees.email, name: attendees.name })
+          .from(attendees)
+          .where(and(eq(attendees.bookingId, bookingId), eq(attendees.status, "confirmed")));
+        await google.setGuests({
+          refreshToken: connection.refreshToken,
+          calendarId: connection.calendarId,
+          eventId: existingGoogle.googleEventId,
+          guests: rows,
+        });
+      } else if (!joined) {
+        const created = await google.createEvent({
+          refreshToken: connection.refreshToken,
+          calendarId: connection.calendarId,
+          title: `${event.title} — ${input.name}`.slice(0, 200),
+          description: describe(event.description, answers, event.customFields),
+          start: input.start,
+          end,
+          timezone: host.timezone,
+          guests: [{ email: input.email, name: input.name }],
+          requestId: bookingId,
+        });
+        meetUrl = created.meetUrl;
+        await db.update(bookings).set({ googleEventId: created.eventId, meetUrl }).where(eq(bookings.id, bookingId));
+      }
+    } catch (e) {
+      console.error("google booking error", e);
+      await db.update(attendees).set({ status: "cancelled" }).where(eq(attendees.id, attendeeId));
+      if (!joined) await db.update(bookings).set({ status: "cancelled" }).where(eq(bookings.id, bookingId));
+      throw new CalendarError("Impossibile creare l'evento sul calendario");
+    }
+  }
+
+  return {
+    bookingId,
+    manageToken,
+    start: input.start.toISOString(),
+    end: end.toISOString(),
+    meetUrl,
+    hostName: host.name,
+    eventTitle: event.title,
+  };
+}
+
+function describe(
+  base: string | null,
+  answers: Record<string, string | boolean>,
+  fields: schema.CustomField[],
+): string {
+  const lines = fields
+    .filter((f) => answers[f.key] !== undefined && answers[f.key] !== "")
+    .map((f) => `${f.label}: ${answers[f.key] === true ? "sì" : answers[f.key] === false ? "no" : answers[f.key]}`);
+  return [base, lines.join("\n")].filter(Boolean).join("\n\n");
+}
+
+// Usato dalla pagina di conferma: i dati di una prenotazione dal token dell'ospite.
+export async function getBookingByToken(token: string, db: Db = defaultDb) {
+  const [row] = await db
+    .select({
+      attendeeName: attendees.name,
+      attendeeEmail: attendees.email,
+      attendeeStatus: attendees.status,
+      startsAt: bookings.startsAt,
+      endsAt: bookings.endsAt,
+      bookingStatus: bookings.status,
+      meetUrl: bookings.meetUrl,
+      eventTitle: eventTypes.title,
+      hostName: users.name,
+      hostTimezone: users.timezone,
+    })
+    .from(attendees)
+    .innerJoin(bookings, eq(bookings.id, attendees.bookingId))
+    .innerJoin(eventTypes, eq(eventTypes.id, bookings.eventTypeId))
+    .innerJoin(users, eq(users.id, bookings.hostId))
+    .where(eq(attendees.manageToken, token));
+  return row ?? null;
+}
+

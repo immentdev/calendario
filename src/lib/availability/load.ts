@@ -1,6 +1,7 @@
 import { and, eq, gte, inArray, lte } from "drizzle-orm";
 import { DateTime } from "luxon";
 import { db as defaultDb, schema, type Db } from "@/db";
+import { decryptSecret } from "@/lib/crypto";
 import { fetchBusy } from "@/lib/google";
 import { computeSlots, type Interval, type Slot } from "./engine";
 
@@ -38,7 +39,8 @@ export async function loadSlots(
 ): Promise<SlotsResult> {
   const db = deps.db ?? defaultDb;
   const now = deps.now ?? new Date();
-  const getGoogleBusy = deps.getGoogleBusy ?? fetchBusy;
+  const getGoogleBusy =
+    deps.getGoogleBusy ?? ((a) => fetchBusy({ ...a, refreshToken: decryptSecret(a.refreshToken) }));
 
   const host = await db.query.users.findFirst({ where: eq(users.slug, hostSlug) });
   if (!host) throw new NotFoundError("Host non trovato");

@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { db, schema } from "@/db";
 import { isAdminEmail } from "./domain";
-import { slugify } from "./slug";
+import { RESERVED_SLUGS, slugify } from "./slug";
 
 const { users } = schema;
 
@@ -24,7 +24,7 @@ export async function upsertUserFromGoogle(p: {
 
   const name = p.name || email.split("@")[0];
   const base = slugify(name);
-  let slug = base;
+  let slug = RESERVED_SLUGS.has(base) ? `${base}-1` : base;
   for (let i = 2; await db.query.users.findFirst({ where: eq(users.slug, slug) }); i++) {
     slug = `${base}-${i}`;
   }

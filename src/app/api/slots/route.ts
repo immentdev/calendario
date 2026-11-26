@@ -10,7 +10,7 @@ const Query = z.object({
   to: isoDate.optional(),
 });
 
-const MAX_RANGE_DAYS = 31;
+const MAX_RANGE_DAYS = 42;
 
 /** GET /api/slots?host=slug&event=slug&from=YYYY-MM-DD&to=YYYY-MM-DD  (date nel fuso dell'host) */
 export async function GET(request: Request) {
