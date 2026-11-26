@@ -1,0 +1,237 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+
+type Field = { key: string; label: string; type: "text" | "textarea" | "select" | "checkbox"; required: boolean; options?: string[] };
+type Slot = { start: string; end: string; seatsLeft: number };
+
+const pad = (n: number) => String(n).padStart(2, "0");
+const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const dayKey = (iso: string, tz: string) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
+const timeLabel = (iso: string, tz: string) =>
+  new Intl.DateTimeFormat("it-IT", { timeZone: tz, hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+
+const ERRORS: Record<string, string> = {
+  slot_unavailable: "Questo orario è stato appena prenotato. Scegline un altro.",
+  already_booked: "Risulti già iscritto a questo appuntamento.",
+  too_many: "Hai già troppe prenotazioni attive con questa persona.",
+  calendar: "Non riusciamo a confermare l'appuntamento sul calendario. Riprova tra poco.",
+  not_found: "Questo evento non è più disponibile.",
+};
+
+export function BookingClient(props: {
+  hostSlug: string;
+  eventSlug: string;
+  hostTimezone: string;
+  group: boolean;
+  fields: Field[];
+}) {
+  const router = useRouter();
+  const [tz, setTz] = useState("Europe/Rome");
+  const [month, setMonth] = useState(() => {
+    const n = new Date();
+    return new Date(n.getFullYear(), n.getMonth(), 1);
+  });
+  const [slots, setSlots] = useState<Slot[] | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [day, setDay] = useState<string | null>(null);
+  const [slot, setSlot] = useState<Slot | null>(null);
+  const [values, setValues] = useState<Record<string, string | boolean>>({});
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [website, setWebsite] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  // Fuso del visitatore (solo nel browser).
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setTz(Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Rome");
+  }, []);
+
+  // Slot del mese visibile: l'API ragiona in giorni dell'host, quindi aggiungo un giorno di margine.
+  useEffect(() => {
+    let cancelled = false;
+    const from = new Date(month.getFullYear(), month.getMonth(), 0);
+    const to = new Date(month.getFullYear(), month.getMonth() + 1, 1);
+    const q = new URLSearchParams({ host: props.hostSlug, event: props.eventSlug, from: ymd(from), to: ymd(to) });
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSlots(null);
+    setLoadError(false);
+    fetch(`/api/slots?${q}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(r)))
+      .then((d) => !cancelled && setSlots(d.slots))
+      .catch(() => !cancelled && setLoadError(true));
+    return () => {
+      cancelled = true;
+    };
+  }, [month, props.hostSlug, props.eventSlug]);
+
+  const byDay = useMemo(() => {
+    const m = new Map<string, Slot[]>();
+    for (const s of slots ?? []) {
+      const k = dayKey(s.start, tz);
+      m.set(k, [...(m.get(k) ?? []), s]);
+    }
+    return m;
+  }, [slots, tz]);
+
+  const monthLabel = new Intl.DateTimeFormat("it-IT", { month: "long", year: "numeric" }).format(month);
+  const firstWeekday = (month.getDay() + 6) % 7; // lunedì = 0
+  const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+  const today = ymd(new Date());
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!slot) return;
+    setBusy(true);
+    setFormError(null);
+    setFieldErrors({});
+    try {
+      const res = await fetch("/api/bookings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host: props.hostSlug, event: props.eventSlug, start: slot.start, name, email, answers: values, website }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) return router.push(`/b/${data.manageToken}`);
+      if (res.status === 422 && data.fields) {
+        setFieldErrors(data.fields);
+        setFormError("Controlla i campi evidenziati.");
+      } else {
+        setFormError(ERRORS[data.error] ?? "Qualcosa è andato storto. Riprova.");
+        if (data.error === "slot_unavailable") {
+          setSlot(null);
+          setMonth(new Date(month)); // ricarica gli slot
+        }
+      }
+    } catch {
+      setFormError("Connessione assente. Riprova.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const input = "mt-1 w-full rounded border border-neutral-300 px-3 py-2 text-sm focus:border-black focus:outline-none";
+
+  return (
+    <div className="mt-6 grid gap-8 md:grid-cols-[1fr_16rem]">
+      <section aria-label="Scegli data e ora">
+        {!slot && (
+          <>
+            <div className="flex items-center justify-between">
+              <h2 className="font-medium capitalize">{monthLabel}</h2>
+              <div className="flex gap-1">
+                <button type="button" aria-label="Mese precedente" className="rounded border px-2 py-1 text-sm"
+                  disabled={month <= new Date(new Date().getFullYear(), new Date().getMonth(), 1)}
+                  onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}>‹</button>
+                <button type="button" aria-label="Mese successivo" className="rounded border px-2 py-1 text-sm"
+                  onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}>›</button>
+              </div>
+            </div>
+            <div className="mt-3 grid grid-cols-7 gap-1 text-center text-xs text-neutral-500">
+              {["L", "M", "M", "G", "V", "S", "D"].map((d, i) => <div key={i}>{d}</div>)}
+            </div>
+            <div className="mt-1 grid grid-cols-7 gap-1">
+              {Array.from({ length: firstWeekday }).map((_, i) => <div key={`e${i}`} />)}
+              {Array.from({ length: daysInMonth }).map((_, i) => {
+                const key = `${month.getFullYear()}-${pad(month.getMonth() + 1)}-${pad(i + 1)}`;
+                const available = (byDay.get(key)?.length ?? 0) > 0 && key >= today;
+                const selected = day === key;
+                return (
+                  <button key={key} type="button" disabled={!available} onClick={() => setDay(key)}
+                    aria-pressed={selected}
+                    className={`aspect-square rounded text-sm ${selected ? "bg-black text-white" : available ? "bg-neutral-100 font-medium hover:bg-neutral-200" : "text-neutral-300"}`}>
+                    {i + 1}
+                  </button>
+                );
+              })}
+            </div>
+            {slots === null && !loadError && <p className="mt-3 text-sm text-neutral-500">Caricamento disponibilità…</p>}
+            {loadError && <p role="alert" className="mt-3 text-sm text-red-700">Non riusciamo a caricare le disponibilità. Riprova tra poco.</p>}
+            {slots?.length === 0 && <p className="mt-3 text-sm text-neutral-500">Nessuna disponibilità in questo mese.</p>}
+            <p className="mt-4 text-xs text-neutral-500">Orari nel tuo fuso: {tz}</p>
+          </>
+        )}
+
+        {slot && (
+          <form onSubmit={submit} className="space-y-4" noValidate>
+            <button type="button" className="text-sm underline" onClick={() => setSlot(null)}>← Cambia orario</button>
+            <p className="font-medium">
+              {new Intl.DateTimeFormat("it-IT", { timeZone: tz, weekday: "long", day: "numeric", month: "long" }).format(new Date(slot.start))}
+              , {timeLabel(slot.start, tz)}–{timeLabel(slot.end, tz)}
+            </p>
+            <label className="block text-sm">Nome e cognome
+              <input className={input} value={name} onChange={(e) => setName(e.target.value)} required autoComplete="name" />
+              {fieldErrors.name && <span className="text-xs text-red-700">{fieldErrors.name}</span>}
+            </label>
+            <label className="block text-sm">Email
+              <input className={input} type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
+              {fieldErrors.email && <span className="text-xs text-red-700">{fieldErrors.email}</span>}
+            </label>
+            {props.fields.map((f) => (
+              <label key={f.key} className="block text-sm">
+                {f.type === "checkbox" ? (
+                  <span className="flex items-center gap-2">
+                    <input type="checkbox" checked={values[f.key] === true} onChange={(e) => setValues({ ...values, [f.key]: e.target.checked })} />
+                    {f.label}{f.required && " *"}
+                  </span>
+                ) : (
+                  <>
+                    {f.label}{f.required && " *"}
+                    {f.type === "textarea" ? (
+                      <textarea className={input} rows={3} value={(values[f.key] as string) ?? ""} onChange={(e) => setValues({ ...values, [f.key]: e.target.value })} />
+                    ) : f.type === "select" ? (
+                      <select className={input} value={(values[f.key] as string) ?? ""} onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}>
+                        <option value="">Seleziona…</option>
+                        {f.options?.map((o) => <option key={o}>{o}</option>)}
+                      </select>
+                    ) : (
+                      <input className={input} value={(values[f.key] as string) ?? ""} onChange={(e) => setValues({ ...values, [f.key]: e.target.value })} />
+                    )}
+                  </>
+                )}
+                {fieldErrors[f.key] && <span className="text-xs text-red-700">{fieldErrors[f.key]}</span>}
+              </label>
+            ))}
+            {/* Honeypot: nascosto a persone e screen reader. */}
+            <div aria-hidden="true" className="absolute -left-[9999px]">
+              <input tabIndex={-1} autoComplete="off" value={website} onChange={(e) => setWebsite(e.target.value)} />
+            </div>
+            {formError && <p role="alert" className="text-sm text-red-700">{formError}</p>}
+            <button disabled={busy} className="rounded bg-black px-4 py-2 text-sm text-white disabled:opacity-50">
+              {busy ? "Conferma in corso…" : props.group ? "Iscriviti" : "Conferma prenotazione"}
+            </button>
+          </form>
+        )}
+      </section>
+
+      {!slot && (
+        <aside aria-label="Orari disponibili">
+          {day ? (
+            <>
+              <h2 className="font-medium">
+                {new Intl.DateTimeFormat("it-IT", { weekday: "long", day: "numeric", month: "long" }).format(new Date(`${day}T12:00:00`))}
+              </h2>
+              <ul className="mt-3 max-h-80 space-y-2 overflow-auto">
+                {(byDay.get(day) ?? []).map((s) => (
+                  <li key={s.start}>
+                    <button type="button" onClick={() => setSlot(s)} className="w-full rounded border border-neutral-300 px-3 py-2 text-sm font-medium hover:border-black">
+                      {timeLabel(s.start, tz)}
+                      {props.group && <span className="ml-2 font-normal text-neutral-500">{s.seatsLeft} posti</span>}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="text-sm text-neutral-500">Scegli un giorno per vedere gli orari.</p>
+          )}
+        </aside>
+      )}
+    </div>
+  );
+}

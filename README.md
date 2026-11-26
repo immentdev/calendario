@@ -6,7 +6,23 @@ Strumento interno di prenotazione appuntamenti per il team Imment (alternativa a
 
 - **Fase 1 completata**: fondamenta, modello dati, login Google ristretto al dominio.
 - **Fase 2 completata**: motore di disponibilità + `GET /api/slots`.
-- Prossima: fase 3, pagina pubblica di prenotazione, creazione evento Calendar con Meet, scrittura delle prenotazioni.
+- **Fase 3 completata**: pagina pubblica `/{host}/{evento}`, prenotazione (`POST /api/bookings`), conferma `/b/{token}`, collegamento Google Calendar dalla dashboard, evento con Meet.
+- Prossima: fase 4, email via Gmail API, promemoria, annulla/riprogramma, gestione dalla dashboard.
+
+## Prenotazione
+
+`createBooking` (`src/lib/booking.ts`) rivalida lo slot col motore (compreso il calendario Google), poi scrive in una transazione.
+Le doppie prenotazioni sono bloccate dal vincolo di esclusione del DB; nei webinar la riga dello slot è bloccata (`FOR UPDATE`) per non superare la capienza.
+Se l'host ha collegato Google e la creazione dell'evento fallisce, la prenotazione viene annullata (fail-closed).
+Anti-abuso: honeypot nel form e massimo 3 prenotazioni future attive per email per host.
+Google invia da solo l'invito agli ospiti (con link Meet); le email personalizzate arrivano in fase 4.
+
+## Configurazione Google
+
+1. Progetto Google Cloud nell'organizzazione, API Calendar e Gmail abilitate, consenso **Interno**.
+2. Client OAuth "Applicazione web" con redirect URI `{APP_URL}/api/auth/callback/google` (login) e `{APP_URL}/api/google/callback` (collegamento calendario).
+3. Variabili: `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, `AUTH_SECRET`, `TOKEN_ENCRYPTION_KEY`, `APP_URL` (vedi `.env.example`). Il segreto non va mai committato.
+4. I refresh token sono cifrati a riposo (AES-256-GCM) con `TOKEN_ENCRYPTION_KEY`: se la chiave si perde, ogni host deve ricollegare il calendario.
 
 ## Motore di disponibilità
 
