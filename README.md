@@ -4,8 +4,23 @@ Strumento interno di prenotazione appuntamenti per il team Imment (alternativa a
 
 ## Stato
 
-**Fase 1 completata**: fondamenta, modello dati, login Google ristretto al dominio.
-Prossima: fase 2, motore di disponibilità (slot, fusi orari, buffer, conflitti con Google Calendar).
+- **Fase 1 completata**: fondamenta, modello dati, login Google ristretto al dominio.
+- **Fase 2 completata**: motore di disponibilità + `GET /api/slots`.
+- Prossima: fase 3, pagina pubblica di prenotazione, creazione evento Calendar con Meet, scrittura delle prenotazioni.
+
+## Motore di disponibilità
+
+`src/lib/availability/engine.ts` è una funzione pura (nessun DB, nessuna rete) coperta da test:
+fusi orari e ora legale (via `luxon`), buffer, preavviso, orizzonte, limite giornaliero,
+eccezioni per data, webinar con posti rimasti. `load.ts` carica regole e impegni dal DB e,
+se l'host ha collegato Google, gli impegni del calendario (`google.ts`, freeBusy).
+Se Google non risponde l'API risponde 503: meglio nessuno slot che slot sovrapposti.
+
+```
+GET /api/slots?host={slug}&event={slug}&from=YYYY-MM-DD&to=YYYY-MM-DD   (date nel fuso dell'host, max 31 giorni)
+```
+
+Gli orari degli slot sono in UTC; la conversione nel fuso dell'ospite si fa nella pagina di prenotazione.
 
 ## Stack
 
