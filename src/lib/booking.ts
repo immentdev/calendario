@@ -1,11 +1,15 @@
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, eq, gt, ne, sql } from "drizzle-orm";
 import { DateTime } from "luxon";
 import { z } from "zod";
 import { db as defaultDb, schema, type Db } from "@/db";
 import { loadSlots, NotFoundError, type Deps as LoadDeps } from "@/lib/availability/load";
 import { decryptSecret } from "@/lib/crypto";
+import { bookedEmail, hostNoticeEmail, rescheduledEmail } from "@/lib/emails";
+import { realMailer, trySend, type Mailer } from "@/lib/notify";
+import { appUrl } from "@/lib/google";
 import {
   createCalendarEvent,
+  deleteCalendarEvent,
   setEventGuests,
   type CreatedEvent,
   type GuestInput,
@@ -38,14 +42,23 @@ export type GoogleClient = {
     requestId: string;
   }) => Promise<CreatedEvent>;
   setGuests: (a: { refreshToken: string; calendarId: string; eventId: string; guests: GuestInput[] }) => Promise<void>;
+  deleteEvent: (a: { refreshToken: string; calendarId: string; eventId: string }) => Promise<void>;
 };
 
-const realGoogle: GoogleClient = {
+export const realGoogle: GoogleClient = {
   createEvent: (a) => createCalendarEvent({ ...a, refreshToken: decryptSecret(a.refreshToken) }),
   setGuests: (a) => setEventGuests({ ...a, refreshToken: decryptSecret(a.refreshToken) }),
+  deleteEvent: (a) => deleteCalendarEvent({ ...a, refreshToken: decryptSecret(a.refreshToken) }),
 };
 
-export type BookingDeps = LoadDeps & { google?: GoogleClient };
+export type BookingDeps = LoadDeps & {
+  google?: GoogleClient;
+  mailer?: Mailer;
+  /** Riprogrammazione: la vecchia prenotazione/partecipante da ignorare nei controlli. */
+  replaces?: { bookingId: string; attendeeId: string; oldStart: Date };
+};
+
+const validZone = (tz: string) => DateTime.local().setZone(tz).isValid;
 
 const Input = z.object({
   hostSlug: z.string().min(1),
@@ -54,11 +67,14 @@ const Input = z.object({
   name: z.string().trim().min(1, "Inserisci il nome").max(120),
   email: z.string().trim().toLowerCase().email("Email non valida").max(200),
   answers: z.record(z.string(), z.union([z.string(), z.boolean()])).default({}),
+  /** Fuso IANA dell'ospite; se assente o non valido si usa quello dell'host. */
+  timezone: z.string().max(64).optional(),
 });
 export type BookingInput = z.input<typeof Input>;
 
 export type BookingResult = {
   bookingId: string;
+  attendeeId: string;
   manageToken: string;
   start: string;
   end: string;
@@ -118,6 +134,7 @@ export async function createBooking(raw: BookingInput, deps: BookingDeps = {}): 
   const input = parsed.data;
   const db: Db = deps.db ?? defaultDb;
   const google = deps.google ?? realGoogle;
+  const mailer = deps.mailer ?? realMailer;
 
   const host = await db.query.users.findFirst({ where: eq(users.slug, input.hostSlug) });
   if (!host) throw new NotFoundError("Host non trovato");
@@ -127,10 +144,11 @@ export async function createBooking(raw: BookingInput, deps: BookingDeps = {}): 
   if (!event) throw new NotFoundError("Evento non trovato");
 
   const answers = cleanAnswers(event.customFields, input.answers);
+  const guestTz = input.timezone && validZone(input.timezone) ? input.timezone : host.timezone;
 
   // 1) Lo slot deve essere uno di quelli che il motore offre ORA (include il calendario Google).
   const day = DateTime.fromJSDate(input.start, { zone: host.timezone }).toISODate()!;
-  const offered = await loadSlots(input.hostSlug, input.eventSlug, { from: day, to: day }, deps);
+  const offered = await loadSlots(input.hostSlug, input.eventSlug, { from: day, to: day }, { ...deps, excludeBookingId: deps.replaces?.bookingId });
   const slot = offered.slots.find((s) => s.start === input.start.toISOString());
   if (!slot || slot.seatsLeft <= 0) throw new SlotUnavailableError("Slot non più disponibile");
   const end = new Date(slot.end);
@@ -144,6 +162,7 @@ export async function createBooking(raw: BookingInput, deps: BookingDeps = {}): 
       and(
         eq(bookings.hostId, host.id),
         eq(attendees.email, input.email),
+        deps.replaces ? ne(attendees.id, deps.replaces.attendeeId) : undefined,
         eq(attendees.status, "confirmed"),
         eq(bookings.status, "confirmed"),
         gt(bookings.startsAt, deps.now ?? new Date()),
@@ -197,8 +216,8 @@ export async function createBooking(raw: BookingInput, deps: BookingDeps = {}): 
           .where(and(eq(attendees.bookingId, booking.id), eq(attendees.email, input.email)));
         if (prev && prev.status === "confirmed") throw new AlreadyBookedError("Già prenotato");
         const [att] = prev
-          ? await tx.update(attendees).set({ status: "confirmed", name: input.name, answers }).where(eq(attendees.id, prev.id)).returning()
-          : await tx.insert(attendees).values({ bookingId: booking.id, name: input.name, email: input.email, answers }).returning();
+          ? await tx.update(attendees).set({ status: "confirmed", name: input.name, answers, timezone: guestTz }).where(eq(attendees.id, prev.id)).returning()
+          : await tx.insert(attendees).values({ bookingId: booking.id, name: input.name, email: input.email, answers, timezone: guestTz }).returning();
 
         bookingId = booking.id;
         attendeeId = att.id;
@@ -259,8 +278,25 @@ export async function createBooking(raw: BookingInput, deps: BookingDeps = {}): 
     }
   }
 
+  // 5) Email (non bloccanti): conferma all'ospite e avviso all'host.
+  const ctx = {
+    guestName: input.name, hostName: host.name, eventTitle: event.title,
+    start: input.start, end, meetUrl, manageUrl: `${appUrl()}/b/${manageToken}`,
+  };
+  const from = { name: host.name, email: host.email };
+  const guestMail = (deps.replaces ? rescheduledEmail : bookedEmail)({ ...ctx, to: input.email, timezone: guestTz });
+  await trySend(mailer, connection, from, guestMail);
+  await trySend(
+    mailer, connection, from,
+    hostNoticeEmail(deps.replaces ? "rescheduled" : "booked", {
+      ...ctx, to: host.email, timezone: host.timezone, manageUrl: null, guestEmail: input.email,
+      answers: describe(null, answers, event.customFields),
+    }),
+  );
+
   return {
     bookingId,
+    attendeeId,
     manageToken,
     start: input.start.toISOString(),
     end: end.toISOString(),
@@ -270,7 +306,7 @@ export async function createBooking(raw: BookingInput, deps: BookingDeps = {}): 
   };
 }
 
-function describe(
+export function describe(
   base: string | null,
   answers: Record<string, string | boolean>,
   fields: schema.CustomField[],
@@ -288,6 +324,12 @@ export async function getBookingByToken(token: string, db: Db = defaultDb) {
       attendeeName: attendees.name,
       attendeeEmail: attendees.email,
       attendeeStatus: attendees.status,
+      attendeeTimezone: attendees.timezone,
+      attendeeId: attendees.id,
+      bookingId: bookings.id,
+      eventKind: eventTypes.kind,
+      hostSlug: users.slug,
+      eventSlug: eventTypes.slug,
       startsAt: bookings.startsAt,
       endsAt: bookings.endsAt,
       bookingStatus: bookings.status,

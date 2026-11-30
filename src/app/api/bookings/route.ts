@@ -16,6 +16,7 @@ const Body = z.object({
   name: z.string(),
   email: z.string(),
   answers: z.record(z.string(), z.union([z.string(), z.boolean()])).optional(),
+  timezone: z.string().max(64).optional(),
   /** Honeypot: i bot compilano tutti i campi, le persone non lo vedono. */
   website: z.string().optional(),
 });
@@ -33,6 +34,7 @@ export async function POST(request: Request) {
       name: body.data.name,
       email: body.data.email,
       answers: body.data.answers ?? {},
+      timezone: body.data.timezone,
     });
     return Response.json({ ok: true, manageToken: r.manageToken, start: r.start, end: r.end, meetUrl: r.meetUrl }, { status: 201 });
   } catch (e) {

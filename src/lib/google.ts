@@ -55,6 +55,8 @@ export async function fetchBusy(
 export const CALENDAR_SCOPES = [
   "https://www.googleapis.com/auth/calendar.events",
   "https://www.googleapis.com/auth/calendar.freebusy",
+  // Email di conferma/promemoria inviate dalla casella dell'host.
+  "https://www.googleapis.com/auth/gmail.send",
 ];
 
 export function appUrl(): string {

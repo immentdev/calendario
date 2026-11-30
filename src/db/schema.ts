@@ -147,6 +147,10 @@ export const attendees = pgTable(
     /** Risposte ai campi custom: { [key]: valore } */
     answers: jsonb("answers").$type<Record<string, string | boolean>>().notNull().default({}),
     status: bookingStatusEnum("status").notNull().default("confirmed"),
+    /** Fuso dell'ospite (IANA), per mostrargli gli orari nel suo fuso in email e pagine. */
+    timezone: text("timezone"),
+    /** Valorizzato quando il promemoria è partito: evita invii doppi. */
+    reminderSentAt: timestamp("reminder_sent_at", { withTimezone: true }),
     /** Token nel link di annulla/riprogramma delle email: nessun login per l'ospite. */
     manageToken: text("manage_token")
       .notNull()

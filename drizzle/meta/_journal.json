@@ -15,6 +15,13 @@
       "when": 1795693737885,
       "tag": "0001_no_overlapping_bookings",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796041462634,
+      "tag": "0002_attendee_timezone_reminder",
+      "breakpoints": true
     }
   ]
 }

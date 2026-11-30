@@ -7,7 +7,17 @@ Strumento interno di prenotazione appuntamenti per il team Imment (alternativa a
 - **Fase 1 completata**: fondamenta, modello dati, login Google ristretto al dominio.
 - **Fase 2 completata**: motore di disponibilità + `GET /api/slots`.
 - **Fase 3 completata**: pagina pubblica `/{host}/{evento}`, prenotazione (`POST /api/bookings`), conferma `/b/{token}`, collegamento Google Calendar dalla dashboard, evento con Meet.
-- Prossima: fase 4, email via Gmail API, promemoria, annulla/riprogramma, gestione dalla dashboard.
+- **Fase 4 completata**: email via Gmail API, promemoria a 24 ore, annulla/riprogramma dal link, prenotazioni in dashboard.
+- Prossima: fase 5, brand Imment, deploy, rifinitura.
+
+## Email, annullamenti e promemoria
+
+- Le email partono dalla casella Google dell'host (ambito `gmail.send`, aggiunto al collegamento calendario: chi aveva già collegato deve **ricollegare**). Senza Google collegato non partono email.
+- Ospite: conferma (con link per annullare/riprogrammare, orari nel suo fuso), riprogrammazione, annullamento, promemoria. Host: avviso di nuova prenotazione, spostamento, annullamento.
+- Google Calendar invia già il proprio invito con il link Meet; le email dell'app si aggiungono con il link di gestione.
+- Le email non sono bloccanti: se Gmail non risponde la prenotazione resta valida.
+- Annulla/riprogramma dal link `/b/{token}`. Riprogramma (solo 1:1) libera il vecchio slot, prenota il nuovo con tutte le verifiche e, se fallisce, ripristina il vecchio.
+- Promemoria: `GET /api/cron/reminders` con `Authorization: Bearer $CRON_SECRET`, chiamato ogni 15 minuti da `.github/workflows/reminders.yml`. È idempotente (`reminder_sent_at`) e salta chi ha prenotato con meno di 24 ore di anticipo. Servono i secret `APP_URL` e `CRON_SECRET` nel repository GitHub.
 
 ## Prenotazione
 

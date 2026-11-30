@@ -1,0 +1,23 @@
+name: Promemoria appuntamenti
+
+# Ogni 15 minuti chiama l'app per inviare i promemoria a 24 ore.
+# Tiene anche sveglio il database Supabase del piano gratuito (va in pausa dopo 7 giorni di inattività).
+# Richiede i secret del repository: APP_URL (senza slash finale) e CRON_SECRET (lo stesso dell'app).
+# Nota: GitHub esegue i workflow schedulati solo dal branch predefinito.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+jobs:
+  reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Chiama /api/cron/reminders
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          curl --fail --silent --show-error --max-time 60 \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            "$APP_URL/api/cron/reminders"

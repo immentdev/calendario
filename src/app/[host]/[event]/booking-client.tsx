@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 type Field = { key: string; label: string; type: "text" | "textarea" | "select" | "checkbox"; required: boolean; options?: string[] };
@@ -19,6 +19,8 @@ const ERRORS: Record<string, string> = {
   too_many: "Hai già troppe prenotazioni attive con questa persona.",
   calendar: "Non riusciamo a confermare l'appuntamento sul calendario. Riprova tra poco.",
   not_found: "Questo evento non è più disponibile.",
+  not_active: "Questa prenotazione non è più modificabile.",
+  not_reschedulable: "Questo appuntamento non può essere spostato.",
 };
 
 export function BookingClient(props: {
@@ -27,6 +29,8 @@ export function BookingClient(props: {
   hostTimezone: string;
   group: boolean;
   fields: Field[];
+  /** Riprogrammazione: si sceglie solo il nuovo orario, i dati sono già noti. */
+  reschedule?: { token: string };
 }) {
   const router = useRouter();
   const [tz, setTz] = useState("Europe/Rome");
@@ -43,6 +47,9 @@ export function BookingClient(props: {
   const [email, setEmail] = useState("");
   const [website, setWebsite] = useState("");
   const [busy, setBusy] = useState(false);
+  // Se il primo mese mostrato è vuoto si passa da soli al primo con disponibilità (max 3 mesi).
+  const userNavigated = useRef(false);
+  const autoAdvances = useRef(0);
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
@@ -63,12 +70,27 @@ export function BookingClient(props: {
     setLoadError(false);
     fetch(`/api/slots?${q}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(r)))
-      .then((d) => !cancelled && setSlots(d.slots))
+      .then((d: { slots: Slot[] }) => {
+        if (cancelled) return;
+        // Conta solo gli slot di oggi o futuri che cadono nel mese mostrato (la richiesta ha un giorno di margine per lato).
+        const prefix = `${month.getFullYear()}-${pad(month.getMonth() + 1)}`;
+        const todayKey = ymd(new Date());
+        const visible = d.slots.filter((x) => {
+          const k = dayKey(x.start, tz);
+          return k.startsWith(prefix) && k >= todayKey;
+        });
+        if (visible.length === 0 && !userNavigated.current && autoAdvances.current < 3) {
+          autoAdvances.current++;
+          setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1));
+          return;
+        }
+        setSlots(d.slots);
+      })
       .catch(() => !cancelled && setLoadError(true));
     return () => {
       cancelled = true;
     };
-  }, [month, props.hostSlug, props.eventSlug]);
+  }, [month, tz, props.hostSlug, props.eventSlug]);
 
   const byDay = useMemo(() => {
     const m = new Map<string, Slot[]>();
@@ -91,10 +113,14 @@ export function BookingClient(props: {
     setFormError(null);
     setFieldErrors({});
     try {
-      const res = await fetch("/api/bookings", {
+      const res = await fetch(props.reschedule ? "/api/bookings/reschedule" : "/api/bookings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ host: props.hostSlug, event: props.eventSlug, start: slot.start, name, email, answers: values, website }),
+        body: JSON.stringify(
+          props.reschedule
+            ? { token: props.reschedule.token, start: slot.start }
+            : { host: props.hostSlug, event: props.eventSlug, start: slot.start, name, email, answers: values, website, timezone: tz },
+        ),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) return router.push(`/b/${data.manageToken}`);
@@ -127,9 +153,9 @@ export function BookingClient(props: {
               <div className="flex gap-1">
                 <button type="button" aria-label="Mese precedente" className="rounded border px-2 py-1 text-sm"
                   disabled={month <= new Date(new Date().getFullYear(), new Date().getMonth(), 1)}
-                  onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}>‹</button>
+                  onClick={() => { userNavigated.current = true; setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1)); }}>‹</button>
                 <button type="button" aria-label="Mese successivo" className="rounded border px-2 py-1 text-sm"
-                  onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}>›</button>
+                  onClick={() => { userNavigated.current = true; setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1)); }}>›</button>
               </div>
             </div>
             <div className="mt-3 grid grid-cols-7 gap-1 text-center text-xs text-neutral-500">
@@ -164,6 +190,7 @@ export function BookingClient(props: {
               {new Intl.DateTimeFormat("it-IT", { timeZone: tz, weekday: "long", day: "numeric", month: "long" }).format(new Date(slot.start))}
               , {timeLabel(slot.start, tz)}–{timeLabel(slot.end, tz)}
             </p>
+            {!props.reschedule && <>
             <label className="block text-sm">Nome e cognome
               <input className={input} value={name} onChange={(e) => setName(e.target.value)} required autoComplete="name" />
               {fieldErrors.name && <span className="text-xs text-red-700">{fieldErrors.name}</span>}
@@ -197,13 +224,14 @@ export function BookingClient(props: {
                 {fieldErrors[f.key] && <span className="text-xs text-red-700">{fieldErrors[f.key]}</span>}
               </label>
             ))}
+            </>}
             {/* Honeypot: nascosto a persone e screen reader. */}
             <div aria-hidden="true" className="absolute -left-[9999px]">
               <input tabIndex={-1} autoComplete="off" value={website} onChange={(e) => setWebsite(e.target.value)} />
             </div>
             {formError && <p role="alert" className="text-sm text-red-700">{formError}</p>}
             <button disabled={busy} className="rounded bg-black px-4 py-2 text-sm text-white disabled:opacity-50">
-              {busy ? "Conferma in corso…" : props.group ? "Iscriviti" : "Conferma prenotazione"}
+              {busy ? "Conferma in corso…" : props.reschedule ? "Conferma il nuovo orario" : props.group ? "Iscriviti" : "Conferma prenotazione"}
             </button>
           </form>
         )}

@@ -1,8 +1,10 @@
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
-import { eq } from "drizzle-orm";
+import { and, asc, eq, gt, inArray } from "drizzle-orm";
 import { auth, signOut } from "@/auth";
 import { db, schema } from "@/db";
+import { formatWhen } from "@/lib/emails";
+import { CancelBookingButton } from "./cancel-button";
 
 // Pagina legata alla sessione: si genera a ogni richiesta (vedi docs: authentication-with-cache-components).
 export const instant = false;
@@ -22,6 +24,18 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   if (!session?.user) redirect("/login");
   const { google } = await searchParams;
   const flash = google ? FLASH[google] : undefined;
+
+  const upcoming = await db
+    .select({ id: schema.bookings.id, startsAt: schema.bookings.startsAt, endsAt: schema.bookings.endsAt, meetUrl: schema.bookings.meetUrl, title: schema.eventTypes.title })
+    .from(schema.bookings)
+    .innerJoin(schema.eventTypes, eq(schema.eventTypes.id, schema.bookings.eventTypeId))
+    .where(and(eq(schema.bookings.hostId, session.user.id), eq(schema.bookings.status, "confirmed"), gt(schema.bookings.startsAt, new Date())))
+    .orderBy(asc(schema.bookings.startsAt))
+    .limit(50);
+  const guests = upcoming.length
+    ? await db.select().from(schema.attendees).where(and(inArray(schema.attendees.bookingId, upcoming.map((u) => u.id)), eq(schema.attendees.status, "confirmed")))
+    : [];
+  const hostTz = (await db.query.users.findFirst({ where: eq(schema.users.id, session.user.id) }))?.timezone ?? "Europe/Rome";
 
   const [connected, events] = await Promise.all([
     db.query.calendarConnections.findFirst({ where: eq(schema.calendarConnections.userId, session.user.id) }),
@@ -67,6 +81,36 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
             </a>
           </>
         )}
+      </section>
+
+      <section className="mt-6 rounded border border-neutral-200 p-4">
+        <h2 className="font-medium">Prossimi appuntamenti</h2>
+        {upcoming.length === 0 && <p className="mt-2 text-sm text-neutral-500">Nessun appuntamento in programma.</p>}
+        <ul className="mt-2 divide-y divide-neutral-100">
+          {upcoming.map((u) => {
+            const g = guests.filter((x) => x.bookingId === u.id);
+            return (
+              <li key={u.id} className="py-3 text-sm">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="font-medium capitalize">{formatWhen(u.startsAt, u.endsAt, hostTz)}</span>
+                  <CancelBookingButton bookingId={u.id} attendees={g.length} />
+                </div>
+                <div className="text-neutral-700">{u.title}</div>
+                <ul className="mt-1 text-neutral-600">
+                  {g.map((a) => (
+                    <li key={a.id}>
+                      {a.name} · {a.email}
+                      {Object.entries(a.answers).filter(([, v]) => v !== "" && v !== false).length > 0 && (
+                        <span className="text-neutral-500"> — {Object.values(a.answers).filter((v) => v !== "" && v !== false).map((v) => (v === true ? "sì" : v)).join(" · ")}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {u.meetUrl && <a className="text-neutral-600 underline" href={u.meetUrl}>Link Meet</a>}
+              </li>
+            );
+          })}
+        </ul>
       </section>
 
       <section className="mt-6 rounded border border-neutral-200 p-4">

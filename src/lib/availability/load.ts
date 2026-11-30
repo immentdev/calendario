@@ -14,6 +14,8 @@ export class NotFoundError extends Error {}
 
 export type Deps = {
   db?: Db;
+  /** Riprogrammazione: la prenotazione che si sta spostando non deve bloccare il nuovo slot. */
+  excludeBookingId?: string;
   now?: Date;
   /** Iniettabile nei test. */
   getGoogleBusy?: (a: {
@@ -56,7 +58,7 @@ export async function loadSlots(
   const qStart = new Date(rangeStart.getTime() - margin);
   const qEnd = new Date(rangeEnd.getTime() + margin);
 
-  const [rules, overrides, hostBookings, connection] = await Promise.all([
+  const [rules, overrides, allHostBookings, connection] = await Promise.all([
     db.select().from(availabilityRules).where(eq(availabilityRules.userId, host.id)),
     db
       .select()
@@ -77,6 +79,7 @@ export async function loadSlots(
     db.query.calendarConnections.findFirst({ where: eq(calendarConnections.userId, host.id) }),
   ]);
 
+  const hostBookings = allHostBookings.filter((b) => b.id !== deps.excludeBookingId);
   const sameIds = hostBookings.filter((b) => b.eventTypeId === event.id).map((b) => b.id);
   const counts = new Map<string, number>();
   if (sameIds.length > 0) {

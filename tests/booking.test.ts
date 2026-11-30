@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
 import { btree_gist } from "@electric-sql/pglite/contrib/btree_gist";
 import { drizzle } from "drizzle-orm/pglite";
@@ -52,6 +52,7 @@ const book = (o: Partial<Parameters<typeof createBooking>[0]> = {}, deps = {}) =
 const slots = async (event = "discovery") => (await loadSlots("h", event, day, { db, now })).slots.map((s) => s.start);
 
 beforeEach(setup);
+afterEach(async () => { await (db as unknown as { $client: PGlite }).$client.close(); });
 
 describe("createBooking (1:1)", () => {
   it("crea prenotazione e partecipante, e lo slot sparisce", async () => {
@@ -133,6 +134,7 @@ describe("createBooking (webinar)", () => {
 describe("con Google Calendar collegato", () => {
   let google: GoogleClient;
   const busy = vi.fn().mockResolvedValue([]);
+  const mailer = vi.fn().mockResolvedValue(undefined);
 
   beforeEach(async () => {
     const [host] = await db.select().from(schema.users);
@@ -140,11 +142,12 @@ describe("con Google Calendar collegato", () => {
     google = {
       createEvent: vi.fn().mockResolvedValue({ eventId: "ev1", meetUrl: "https://meet.google.com/abc-defg-hij" }),
       setGuests: vi.fn().mockResolvedValue(undefined),
+      deleteEvent: vi.fn().mockResolvedValue(undefined),
     };
   });
 
   it("crea l'evento con Meet e salva id e link", async () => {
-    const r = await book({}, { google, getGoogleBusy: busy });
+    const r = await book({}, { google, getGoogleBusy: busy, mailer });
     expect(r.meetUrl).toBe("https://meet.google.com/abc-defg-hij");
     expect(google.createEvent).toHaveBeenCalledOnce();
     const call = (google.createEvent as ReturnType<typeof vi.fn>).mock.calls[0][0];
@@ -155,7 +158,7 @@ describe("con Google Calendar collegato", () => {
   });
 
   it("webinar: il secondo iscritto aggiorna gli ospiti dell'evento esistente", async () => {
-    const w = (email: string) => book({ eventSlug: "webinar", email, name: email, answers: {} }, { google, getGoogleBusy: busy });
+    const w = (email: string) => book({ eventSlug: "webinar", email, name: email, answers: {} }, { google, getGoogleBusy: busy, mailer });
     await w("a@example.com");
     await w("b@example.com");
     expect(google.createEvent).toHaveBeenCalledOnce();
@@ -165,14 +168,14 @@ describe("con Google Calendar collegato", () => {
 
   it("se Google fallisce la prenotazione viene annullata e lo slot torna libero", async () => {
     (google.createEvent as ReturnType<typeof vi.fn>).mockRejectedValue(new Error("boom"));
-    await expect(book({}, { google, getGoogleBusy: busy })).rejects.toBeInstanceOf(CalendarError);
+    await expect(book({}, { google, getGoogleBusy: busy, mailer })).rejects.toBeInstanceOf(CalendarError);
     const [b] = await db.select().from(schema.bookings);
     expect(b.status).toBe("cancelled");
     const s = (await loadSlots("h", "discovery", day, { db, now, getGoogleBusy: busy })).slots.map((x) => x.start);
     expect(s).toContain("2026-12-01T08:00:00.000Z");
     // e lo stesso utente può riprovare con Google di nuovo funzionante
     (google.createEvent as ReturnType<typeof vi.fn>).mockResolvedValue({ eventId: "ev2", meetUrl: null });
-    await expect(book({}, { google, getGoogleBusy: busy })).resolves.toMatchObject({ meetUrl: null });
+    await expect(book({}, { google, getGoogleBusy: busy, mailer })).resolves.toMatchObject({ meetUrl: null });
   });
 });
 
