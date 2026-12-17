@@ -84,7 +84,7 @@ export type BookingResult = {
 };
 
 /** Codice SQLSTATE dell'errore Postgres, anche se avvolto da Drizzle (`cause`). */
-function pgCode(e: unknown): string | undefined {
+export function pgCode(e: unknown): string | undefined {
   for (let cur: unknown = e, i = 0; cur && i < 5; i++) {
     const code = (cur as { code?: unknown }).code;
     if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return code;

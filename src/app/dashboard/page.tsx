@@ -4,6 +4,7 @@ import { and, asc, eq, gt, inArray } from "drizzle-orm";
 import { auth, signOut } from "@/auth";
 import { db, schema } from "@/db";
 import { formatWhen } from "@/lib/emails";
+import Link from "next/link";
 import { CancelBookingButton } from "./cancel-button";
 
 // Pagina legata alla sessione: si genera a ogni richiesta (vedi docs: authentication-with-cache-components).
@@ -37,6 +38,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     : [];
   const hostTz = (await db.query.users.findFirst({ where: eq(schema.users.id, session.user.id) }))?.timezone ?? "Europe/Rome";
 
+  const rulesCount = (await db.select({ id: schema.availabilityRules.id }).from(schema.availabilityRules).where(eq(schema.availabilityRules.userId, session.user.id)).limit(1)).length;
   const [connected, events] = await Promise.all([
     db.query.calendarConnections.findFirst({ where: eq(schema.calendarConnections.userId, session.user.id) }),
     db.select().from(schema.eventTypes).where(eq(schema.eventTypes.ownerId, session.user.id)),
@@ -56,17 +58,36 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
         </form>
       </header>
 
+      <nav aria-label="Sezioni" className="mt-4 flex flex-wrap gap-2">
+        <Link href="/dashboard/availability" className="btn-secondary">Disponibilità</Link>
+        <Link href="/dashboard/events" className="btn-secondary">Eventi</Link>
+      </nav>
+
       {flash && (
         <p role="status" className={`mt-6 rounded border p-3 text-sm ${flash.ok ? "border-imm-teal-dark bg-imm-teal-light/30 text-imm-blue-dark" : "border-imm-magenta-dark bg-imm-magenta-light/15 text-imm-magenta-dark"}`}>
           {flash.text}
         </p>
       )}
 
-      <section className="mt-8 card p-4">
+      {(rulesCount === 0 || events.length === 0 || !connected) && (
+        <section className="card mt-6 border-imm-blue p-4">
+          <h2 className="heading text-base">Per iniziare</h2>
+          <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm">
+            <li className={connected ? "line-through opacity-60" : ""}>Collega Google Calendar: blocca gli slot occupati e crea i link Meet.</li>
+            <li className={rulesCount > 0 ? "line-through opacity-60" : ""}><Link className="link" href="/dashboard/availability">Imposta i tuoi orari</Link> di disponibilità.</li>
+            <li className={events.length > 0 ? "line-through opacity-60" : ""}><Link className="link" href="/dashboard/events">Crea i tuoi eventi</Link> e condividi i link.</li>
+          </ol>
+        </section>
+      )}
+
+      <section className="card mt-8 p-4">
         <h2 className="font-medium">Google Calendar</h2>
         {connected ? (
           <p className="mt-2 text-sm text-imm-blue-dark">
             Collegato. Gli impegni sul tuo calendario bloccano gli slot e le prenotazioni creano l&apos;evento con Meet.{" "}
+            {!connected.scope?.includes("gmail.send") && (
+              <strong className="text-imm-magenta-dark">Manca il permesso per inviare le email: ricollega per attivarlo. </strong>
+            )}
             {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- redirect OAuth verso Google: serve navigazione piena */}
             <a className="link" href="/api/google/connect">Ricollega</a>
           </p>

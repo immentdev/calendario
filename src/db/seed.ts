@@ -1,10 +1,15 @@
 import { db, schema } from "./index";
 import { runMigrations } from "./migrate";
+import { STANDARD_EVENTS } from "../lib/templates";
 
 const { users, eventTypes, availabilityRules } = schema;
 
 /** Dati finti per sviluppare in locale. Non usare su un database di produzione. */
 async function main() {
+  // Il seed crea un utente finto: mai su un database vero.
+  if (process.env.DATABASE_URL && process.env.ALLOW_SEED !== "1") {
+    throw new Error("DATABASE_URL impostato: il seed è solo per lo sviluppo locale (ALLOW_SEED=1 per forzare).");
+  }
   await runMigrations();
   const [host] = await db
     .insert(users)
@@ -22,51 +27,7 @@ async function main() {
     })),
   );
 
-  await db.insert(eventTypes).values([
-    {
-      ownerId: host.id,
-      slug: "discovery",
-      title: "Discovery call",
-      description: "Prima chiamata conoscitiva.",
-      durationMin: 30,
-      bufferAfterMin: 10,
-      customFields: [
-        { key: "startup", label: "Nome della startup", type: "text", required: true },
-        { key: "sito", label: "Sito web", type: "text", required: false },
-        { key: "bisogno", label: "Di cosa hai bisogno?", type: "textarea", required: true },
-      ],
-    },
-    {
-      ownerId: host.id,
-      slug: "investor-readiness",
-      title: "Sessione di Investor Readiness",
-      description: "Valutazione del livello IRL e prossimi passi.",
-      durationMin: 60,
-      bufferBeforeMin: 10,
-      bufferAfterMin: 10,
-      customFields: [
-        { key: "startup", label: "Nome della startup", type: "text", required: true },
-        {
-          key: "stadio",
-          label: "Stadio attuale",
-          type: "select",
-          required: true,
-          options: ["Idea", "MVP", "Primi ricavi", "Crescita"],
-        },
-        { key: "irl", label: "IRL stimato (1-9)", type: "text", required: false },
-        { key: "deck", label: "Hai già un investor deck?", type: "checkbox", required: false },
-      ],
-    },
-    {
-      ownerId: host.id,
-      slug: "webinar",
-      title: "Webinar Imment",
-      kind: "group",
-      capacity: 50,
-      durationMin: 60,
-      minNoticeMin: 60 * 24,
-    },
-  ]);
+  await db.insert(eventTypes).values(STANDARD_EVENTS.map((e) => ({ ownerId: host.id, ...e })));
   console.log("Seed completato.");
 }
 

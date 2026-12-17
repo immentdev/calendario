@@ -1,0 +1,22 @@
+name: Migrazioni database
+
+# Applica le migrazioni Drizzle al database di produzione (Supabase).
+# Si lancia a mano da Actions > "Migrazioni database" > Run workflow, dopo ogni cambio di schema.
+# Richiede il secret DATABASE_URL: la stringa del *Transaction pooler* di Supabase (porta 6543).
+on:
+  workflow_dispatch:
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Applica le migrazioni
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npm run db:migrate
