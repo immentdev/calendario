@@ -3,5 +3,6 @@ import path from "node:path";
 
 export default defineConfig({
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
-  test: { environment: "node", testTimeout: 30000, setupFiles: ["./vitest.setup.ts"] },
+  // PGlite + migrazioni per ogni test: su Windows l'avvio supera i 10s di default, e in parallelo peggio.
+  test: { environment: "node", testTimeout: 120000, hookTimeout: 120000, maxWorkers: 2, setupFiles: ["./vitest.setup.ts"] },
 });

@@ -1,6 +1,7 @@
 import { DateTime } from "luxon";
 import { z } from "zod";
 import { NotFoundError, loadSlots } from "@/lib/availability/load";
+import { limited, memo } from "@/lib/rate-limit";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const Query = z.object({
@@ -16,6 +17,8 @@ const MAX_RANGE_DAYS = 42;
 
 /** GET /api/slots?host=slug&event=slug&from=YYYY-MM-DD&to=YYYY-MM-DD  (date nel fuso dell'host) */
 export async function GET(request: Request) {
+  const tooMany = limited(request, "slots", 60, 60_000);
+  if (tooMany) return tooMany;
   const parsed = Query.safeParse(Object.fromEntries(new URL(request.url).searchParams));
   if (!parsed.success) {
     return Response.json({ error: "Parametri non validi" }, { status: 400 });
@@ -31,7 +34,7 @@ export async function GET(request: Request) {
   }
 
   try {
-    const { assign: _assign, ...result } = await loadSlots(host, event, { from, to }, { pickHost: pick });
+    const { assign: _assign, ...result } = await memo(`${host}|${event}|${pick}|${from}|${to}`, 5_000, () => loadSlots(host, event, { from, to }, { pickHost: pick }));
     void _assign; // gli id interni degli host non escono dall'API
     return Response.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {

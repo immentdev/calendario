@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { clearMemo, limited } from "@/lib/rate-limit";
 import { NotFoundError as LoadNotFound } from "@/lib/availability/load";
 import { CalendarError, SlotUnavailableError, TooManyBookingsError, ValidationError } from "@/lib/booking";
 import { NotActiveError, NotFoundError, NotReschedulableError, rescheduleByToken } from "@/lib/manage";
@@ -6,10 +7,13 @@ import { NotActiveError, NotFoundError, NotReschedulableError, rescheduleByToken
 const Body = z.object({ token: z.string().min(8).max(64), start: z.string().datetime() });
 
 export async function POST(request: Request) {
+  const tooMany = limited(request, "manage", 20, 10 * 60_000);
+  if (tooMany) return tooMany;
   const body = Body.safeParse(await request.json().catch(() => null));
   if (!body.success) return Response.json({ error: "Richiesta non valida" }, { status: 400 });
   try {
     const r = await rescheduleByToken(body.data.token, new Date(body.data.start));
+    clearMemo();
     return Response.json({ ok: true, manageToken: r.manageToken, start: r.start, end: r.end }, { status: 200 });
   } catch (e) {
     if (e instanceof NotFoundError || e instanceof LoadNotFound) return Response.json({ error: "not_found" }, { status: 404 });
