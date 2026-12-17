@@ -126,3 +126,10 @@ export async function getEventForEdit(userId: string, id: string, db: Db = defau
   const hostIds = (await db.select({ id: eventTypeHosts.userId }).from(eventTypeHosts).where(eq(eventTypeHosts.eventTypeId, id))).map((r) => r.id);
   return { event, hostIds };
 }
+
+/** Attiva/disattiva un evento (solo chi può gestirlo). Ritorna false se non esiste o non è tuo. */
+export async function setEventActive(userId: string, id: string, active: boolean, db: Db = defaultDb): Promise<boolean> {
+  if (!(await getEventForEdit(userId, id, db))) return false;
+  await db.update(eventTypes).set({ active }).where(eq(eventTypes.id, id));
+  return true;
+}

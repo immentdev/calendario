@@ -30,7 +30,7 @@ export function ManageActions({ token, canReschedule }: { token: string; canResc
 
   return (
     <div className="mt-6 border-t border-imm-neutral-mid pt-4">
-      <div className="flex flex-wrap items-center gap-3 text-sm">
+      <div className="flex flex-wrap items-center justify-center gap-3 text-sm">
         {canReschedule && (
           <Link href={`/b/${token}/reschedule`} className="btn-secondary">
             Riprogramma

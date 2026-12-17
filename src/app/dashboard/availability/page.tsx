@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { and, asc, eq, gte } from "drizzle-orm";
@@ -28,7 +27,6 @@ export default async function AvailabilityPage() {
 
   return (
     <main className="mx-auto w-full max-w-2xl px-4 py-8">
-      <Link href="/dashboard" className="link text-sm">← Dashboard</Link>
       <h1 className="heading mt-2 text-2xl">La tua disponibilità</h1>
       <p className="mt-1 text-sm text-imm-blue-mid">Gli orari in cui le persone possono prenotare. Gli impegni sul tuo Google Calendar li bloccano in automatico.</p>
       <AvailabilityForm initialWeekly={weekly} initialTimezone={user?.timezone ?? "Europe/Rome"} timezones={timezones} />

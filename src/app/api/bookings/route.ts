@@ -8,6 +8,7 @@ import {
   createBooking,
 } from "@/lib/booking";
 import { NotFoundError } from "@/lib/availability/load";
+import { clearMemo, limited } from "@/lib/rate-limit";
 
 const Body = z.object({
   host: z.string().min(1),
@@ -23,6 +24,8 @@ const Body = z.object({
 });
 
 export async function POST(request: Request) {
+  const tooMany = limited(request, "bookings", 10, 10 * 60_000);
+  if (tooMany) return tooMany;
   const body = Body.safeParse(await request.json().catch(() => null));
   if (!body.success) return Response.json({ error: "Richiesta non valida" }, { status: 400 });
   if (body.data.website) return Response.json({ error: "Richiesta non valida" }, { status: 400 });
@@ -38,6 +41,7 @@ export async function POST(request: Request) {
       answers: body.data.answers ?? {},
       timezone: body.data.timezone,
     });
+    clearMemo(); // gli slot appena presi non devono riapparire dalla cache
     return Response.json({ ok: true, manageToken: r.manageToken, start: r.start, end: r.end, meetUrl: r.meetUrl }, { status: 201 });
   } catch (e) {
     if (e instanceof ValidationError) return Response.json({ error: "validation", fields: e.fields }, { status: 422 });

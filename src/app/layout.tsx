@@ -17,7 +17,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="it" className="h-full antialiased">
+    <html lang="it" data-theme={process.env.NEXT_PUBLIC_THEME ?? "calendly"} className="h-full antialiased">
       <body className="flex min-h-full flex-col">
         <SiteHeader />
         {children}

@@ -10,7 +10,7 @@ const safeEqual = (a: string, b: string) =>
   a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 export async function GET(request: Request) {
-  const back = (q: string) => NextResponse.redirect(`${appUrl()}/dashboard?${q}`);
+  const back = (q: string) => NextResponse.redirect(`${appUrl()}/dashboard/integrations?${q}`);
   const session = await auth();
   if (!session?.user) return NextResponse.redirect(`${appUrl()}/login`);
 

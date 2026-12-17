@@ -10,7 +10,7 @@ export async function cancelBookingAction(bookingId: string): Promise<{ ok: bool
   if (!session?.user) return { ok: false, error: "Non autenticato" };
   try {
     await cancelBookingByHost(bookingId, session.user.id);
-    revalidatePath("/dashboard");
+    revalidatePath("/dashboard", "layout");
     return { ok: true };
   } catch (e) {
     if (e instanceof NotFoundError) return { ok: false, error: "Prenotazione non trovata" };
