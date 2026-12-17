@@ -1,26 +1,145 @@
 @import "tailwindcss";
+@import "@fontsource-variable/inter-tight";
+@import "@fontsource/syne/500.css";
+@import "@fontsource/syne/700.css";
+
+/* Identity System Imment (Pink Different). Il testo usa Trust Blue Dark su fondo chiaro. */
+@theme {
+  --color-imm-blue: #5195ff;
+  --color-imm-blue-mid: #234980;
+  --color-imm-blue-dark: #0e2d54;
+  --color-imm-magenta: #d30083;
+  --color-imm-magenta-dark: #9e005c;
+  --color-imm-magenta-light: #e553b5;
+  --color-imm-teal: #05d8c8;
+  --color-imm-teal-dark: #07998b;
+  --color-imm-teal-light: #86e2d9;
+  --color-imm-yellow: #fade29;
+  --color-imm-yellow-dark: #ffba16;
+  --color-imm-neutral: #f3f6f9;
+  --color-imm-neutral-mid: #e8ecf3;
+  --font-sans: "Inter Tight Variable", "Inter", "Helvetica Neue", Arial, sans-serif;
+  --font-accent: "Syne", "Inter", "Helvetica Neue", Arial, sans-serif;
+  --shadow-imm: 0 2px 8px rgb(14 45 84 / 0.08);
+}
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  color-scheme: light;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--color-imm-neutral);
+  color: var(--color-imm-blue-dark);
+  font-family: var(--font-sans);
+  /* iOS: niente highlight grigio al tocco, testo che non si ingrandisce da solo in orizzontale */
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-imm-blue);
+  outline-offset: 2px;
+}
+
+@layer components {
+  .card {
+    background: #fff;
+    border: 1px solid var(--color-imm-neutral-mid);
+    border-radius: 8px;
+    box-shadow: var(--shadow-imm);
+  }
+  /* Capital Yellow solo per la CTA principale. */
+  .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    background: var(--color-imm-yellow);
+    color: var(--color-imm-blue-dark);
+    font-weight: 600;
+    padding: 0.625rem 1.25rem;
+    font-size: 0.9375rem;
+    transition: background-color 120ms;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: var(--color-imm-yellow-dark);
+  }
+  .btn-primary:disabled {
+    opacity: 0.55;
+  }
+  .btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    border: 1px solid var(--color-imm-blue-mid);
+    color: var(--color-imm-blue-dark);
+    font-weight: 500;
+    padding: 0.5rem 0.875rem;
+    font-size: 0.875rem;
+    transition: background-color 120ms;
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background: var(--color-imm-neutral);
+  }
+  .btn-secondary:disabled {
+    opacity: 0.4;
+  }
+  .btn-danger {
+    border-radius: 4px;
+    background: var(--color-imm-magenta-dark);
+    color: #fff;
+    font-weight: 600;
+    padding: 0.5rem 0.875rem;
+    font-size: 0.875rem;
+  }
+  .btn-danger:disabled {
+    opacity: 0.55;
+  }
+  /* 16px su mobile: sotto questa soglia iOS ingrandisce la pagina al focus. */
+  .field {
+    margin-top: 0.25rem;
+    width: 100%;
+    border-radius: 4px;
+    border: 1px solid color-mix(in srgb, var(--color-imm-blue-mid) 40%, white);
+    background: #fff;
+    padding: 0.5rem 0.75rem;
+    font-size: 1rem;
+    color: var(--color-imm-blue-dark);
+  }
+  @media (min-width: 640px) {
+    .field {
+      font-size: 0.875rem;
+    }
+  }
+  .field:focus {
+    border-color: var(--color-imm-blue);
+    outline: 2px solid color-mix(in srgb, var(--color-imm-blue) 35%, transparent);
+    outline-offset: 0;
+  }
+  .link {
+    color: var(--color-imm-blue-mid);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .link:hover {
+    color: var(--color-imm-blue-dark);
+  }
+  .heading {
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--color-imm-blue-dark);
+  }
+  /* Syne per payoff ed elementi dichiarativi. */
+  .payoff {
+    font-family: var(--font-accent);
+    font-weight: 500;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
 }

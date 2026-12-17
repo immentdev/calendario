@@ -19,19 +19,19 @@ export default async function ConfirmationPage({ params }: { params: Promise<{ t
   const active = !cancelled && !past;
 
   return (
-    <main className="mx-auto max-w-md px-4 py-12">
-      <div className="rounded-lg border border-neutral-200 bg-white p-6 shadow-sm">
-        <h1 className="text-xl font-semibold">
+    <main className="mx-auto w-full max-w-md px-4 py-10">
+      <div className="card p-6">
+        <h1 className="heading text-xl">
           {cancelled ? "Prenotazione annullata" : past ? "Appuntamento concluso" : "Prenotazione confermata"}
         </h1>
         <dl className="mt-4 space-y-2 text-sm">
-          <div><dt className="text-neutral-500">Evento</dt><dd>{b.eventTitle} con {b.hostName}</dd></div>
-          <div><dt className="text-neutral-500">Quando</dt><dd className="capitalize">{formatWhen(b.startsAt, b.endsAt, tz)}</dd></div>
+          <div><dt className="text-imm-blue-mid">Evento</dt><dd>{b.eventTitle} con {b.hostName}</dd></div>
+          <div><dt className="text-imm-blue-mid">Quando</dt><dd className="capitalize">{formatWhen(b.startsAt, b.endsAt, tz)}</dd></div>
           {b.meetUrl && active && (
-            <div><dt className="text-neutral-500">Videochiamata</dt><dd><a className="underline" href={b.meetUrl}>{b.meetUrl}</a></dd></div>
+            <div><dt className="text-imm-blue-mid">Videochiamata</dt><dd><a className="link" href={b.meetUrl}>{b.meetUrl}</a></dd></div>
           )}
         </dl>
-        {active && b.meetUrl && <p className="mt-4 text-sm text-neutral-600">Riceverai l&apos;invito sul calendario all&apos;indirizzo {b.attendeeEmail}.</p>}
+        {active && b.meetUrl && <p className="mt-4 text-sm text-imm-blue-mid">Riceverai l&apos;invito sul calendario all&apos;indirizzo {b.attendeeEmail}.</p>}
         {active && <ManageActions token={token} canReschedule={b.eventKind === "one_to_one"} />}
       </div>
     </main>

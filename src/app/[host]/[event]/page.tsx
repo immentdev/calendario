@@ -19,14 +19,14 @@ export default async function BookingPage({ params }: { params: Promise<{ host: 
   if (!host || !event) notFound();
 
   return (
-    <main className="mx-auto max-w-4xl px-4 py-8">
-      <div className="rounded-lg border border-neutral-200 bg-white p-5 shadow-sm sm:p-8">
-        <p className="text-sm text-neutral-500">{host.name}</p>
-        <h1 className="mt-1 text-2xl font-semibold">{event.title}</h1>
-        <p className="mt-1 text-sm text-neutral-600">
+    <main className="mx-auto w-full max-w-4xl px-4 py-8">
+      <div className="card p-5 sm:p-8">
+        <p className="text-sm text-imm-blue-mid">{host.name}</p>
+        <h1 className="heading mt-1 text-2xl">{event.title}</h1>
+        <p className="mt-1 text-sm text-imm-blue-mid">
           {event.durationMin} minuti{event.kind === "group" ? " · evento di gruppo" : " · videochiamata Google Meet"}
         </p>
-        {event.description && <p className="mt-3 text-sm text-neutral-700">{event.description}</p>}
+        {event.description && <p className="mt-3 text-sm text-imm-blue-dark">{event.description}</p>}
         <BookingClient
           hostSlug={host.slug}
           eventSlug={event.slug}

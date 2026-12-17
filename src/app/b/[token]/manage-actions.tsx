@@ -29,28 +29,28 @@ export function ManageActions({ token, canReschedule }: { token: string; canResc
   }
 
   return (
-    <div className="mt-6 border-t border-neutral-200 pt-4">
+    <div className="mt-6 border-t border-imm-neutral-mid pt-4">
       <div className="flex flex-wrap items-center gap-3 text-sm">
         {canReschedule && (
-          <Link href={`/b/${token}/reschedule`} className="rounded border border-neutral-300 px-3 py-2 hover:border-black">
+          <Link href={`/b/${token}/reschedule`} className="btn-secondary">
             Riprogramma
           </Link>
         )}
         {!confirming ? (
-          <button type="button" onClick={() => setConfirming(true)} className="rounded border border-neutral-300 px-3 py-2 hover:border-black">
+          <button type="button" onClick={() => setConfirming(true)} className="btn-secondary">
             Annulla
           </button>
         ) : (
           <span className="flex items-center gap-2">
             Annullare davvero?
-            <button type="button" disabled={busy} onClick={cancel} className="rounded bg-red-700 px-3 py-2 text-white disabled:opacity-50">
+            <button type="button" disabled={busy} onClick={cancel} className="btn-danger">
               {busy ? "Annullo…" : "Sì, annulla"}
             </button>
-            <button type="button" onClick={() => setConfirming(false)} className="underline">No</button>
+            <button type="button" onClick={() => setConfirming(false)} className="link">No</button>
           </span>
         )}
       </div>
-      {error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-sm text-imm-magenta-dark">{error}</p>}
     </div>
   );
 }

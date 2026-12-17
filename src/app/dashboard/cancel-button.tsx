@@ -17,12 +17,12 @@ export function CancelBookingButton({ bookingId, attendees }: { bookingId: strin
       <button
         type="button" disabled={pending}
         onClick={() => start(async () => { const r = await cancelBookingAction(bookingId); if (!r.ok) setError(r.error ?? "Errore"); })}
-        className="rounded bg-red-700 px-2 py-1 text-white disabled:opacity-50"
+        className="btn-danger !px-2 !py-1"
       >
         {pending ? "…" : "Sì"}
       </button>
-      <button type="button" onClick={() => setConfirming(false)} className="underline">No</button>
-      {error && <span role="alert" className="text-red-700">{error}</span>}
+      <button type="button" onClick={() => setConfirming(false)} className="link">No</button>
+      {error && <span role="alert" className="text-imm-magenta-dark">{error}</span>}
     </span>
   );
 }

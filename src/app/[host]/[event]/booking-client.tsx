@@ -141,24 +141,24 @@ export function BookingClient(props: {
     }
   }
 
-  const input = "mt-1 w-full rounded border border-neutral-300 px-3 py-2 text-sm focus:border-black focus:outline-none";
+  const input = "field";
 
   return (
     <div className="mt-6 grid gap-8 md:grid-cols-[1fr_16rem]">
-      <section aria-label="Scegli data e ora">
+      <section aria-label="Scegli data e ora" className="max-w-md">
         {!slot && (
           <>
             <div className="flex items-center justify-between">
               <h2 className="font-medium capitalize">{monthLabel}</h2>
               <div className="flex gap-1">
-                <button type="button" aria-label="Mese precedente" className="rounded border px-2 py-1 text-sm"
+                <button type="button" aria-label="Mese precedente" className="btn-secondary !px-3"
                   disabled={month <= new Date(new Date().getFullYear(), new Date().getMonth(), 1)}
                   onClick={() => { userNavigated.current = true; setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1)); }}>‹</button>
-                <button type="button" aria-label="Mese successivo" className="rounded border px-2 py-1 text-sm"
+                <button type="button" aria-label="Mese successivo" className="btn-secondary !px-3"
                   onClick={() => { userNavigated.current = true; setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1)); }}>›</button>
               </div>
             </div>
-            <div className="mt-3 grid grid-cols-7 gap-1 text-center text-xs text-neutral-500">
+            <div className="mt-3 grid grid-cols-7 gap-1 text-center text-xs text-imm-blue-mid">
               {["L", "M", "M", "G", "V", "S", "D"].map((d, i) => <div key={i}>{d}</div>)}
             </div>
             <div className="mt-1 grid grid-cols-7 gap-1">
@@ -170,16 +170,16 @@ export function BookingClient(props: {
                 return (
                   <button key={key} type="button" disabled={!available} onClick={() => setDay(key)}
                     aria-pressed={selected}
-                    className={`aspect-square rounded text-sm ${selected ? "bg-black text-white" : available ? "bg-neutral-100 font-medium hover:bg-neutral-200" : "text-neutral-300"}`}>
+                    className={`aspect-square rounded text-sm ${selected ? "bg-imm-blue-dark text-white" : available ? "bg-imm-neutral-mid font-semibold hover:bg-imm-blue/30" : "text-imm-blue-dark/25"}`}>
                     {i + 1}
                   </button>
                 );
               })}
             </div>
-            {slots === null && !loadError && <p className="mt-3 text-sm text-neutral-500">Caricamento disponibilità…</p>}
-            {loadError && <p role="alert" className="mt-3 text-sm text-red-700">Non riusciamo a caricare le disponibilità. Riprova tra poco.</p>}
-            {slots?.length === 0 && <p className="mt-3 text-sm text-neutral-500">Nessuna disponibilità in questo mese.</p>}
-            <p className="mt-4 text-xs text-neutral-500">Orari nel tuo fuso: {tz}</p>
+            {slots === null && !loadError && <p className="mt-3 text-sm text-imm-blue-mid">Caricamento disponibilità…</p>}
+            {loadError && <p role="alert" className="mt-3 text-sm text-imm-magenta-dark">Non riusciamo a caricare le disponibilità. Riprova tra poco.</p>}
+            {slots?.length === 0 && <p className="mt-3 text-sm text-imm-blue-mid">Nessuna disponibilità in questo mese.</p>}
+            <p className="mt-4 text-xs text-imm-blue-mid">Orari nel tuo fuso: {tz}</p>
           </>
         )}
 
@@ -193,11 +193,11 @@ export function BookingClient(props: {
             {!props.reschedule && <>
             <label className="block text-sm">Nome e cognome
               <input className={input} value={name} onChange={(e) => setName(e.target.value)} required autoComplete="name" />
-              {fieldErrors.name && <span className="text-xs text-red-700">{fieldErrors.name}</span>}
+              {fieldErrors.name && <span className="text-xs text-imm-magenta-dark">{fieldErrors.name}</span>}
             </label>
             <label className="block text-sm">Email
               <input className={input} type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
-              {fieldErrors.email && <span className="text-xs text-red-700">{fieldErrors.email}</span>}
+              {fieldErrors.email && <span className="text-xs text-imm-magenta-dark">{fieldErrors.email}</span>}
             </label>
             {props.fields.map((f) => (
               <label key={f.key} className="block text-sm">
@@ -221,7 +221,7 @@ export function BookingClient(props: {
                     )}
                   </>
                 )}
-                {fieldErrors[f.key] && <span className="text-xs text-red-700">{fieldErrors[f.key]}</span>}
+                {fieldErrors[f.key] && <span className="text-xs text-imm-magenta-dark">{fieldErrors[f.key]}</span>}
               </label>
             ))}
             </>}
@@ -229,8 +229,8 @@ export function BookingClient(props: {
             <div aria-hidden="true" className="absolute -left-[9999px]">
               <input tabIndex={-1} autoComplete="off" value={website} onChange={(e) => setWebsite(e.target.value)} />
             </div>
-            {formError && <p role="alert" className="text-sm text-red-700">{formError}</p>}
-            <button disabled={busy} className="rounded bg-black px-4 py-2 text-sm text-white disabled:opacity-50">
+            {formError && <p role="alert" className="text-sm text-imm-magenta-dark">{formError}</p>}
+            <button disabled={busy} className="btn-primary">
               {busy ? "Conferma in corso…" : props.reschedule ? "Conferma il nuovo orario" : props.group ? "Iscriviti" : "Conferma prenotazione"}
             </button>
           </form>
@@ -247,16 +247,16 @@ export function BookingClient(props: {
               <ul className="mt-3 max-h-80 space-y-2 overflow-auto">
                 {(byDay.get(day) ?? []).map((s) => (
                   <li key={s.start}>
-                    <button type="button" onClick={() => setSlot(s)} className="w-full rounded border border-neutral-300 px-3 py-2 text-sm font-medium hover:border-black">
+                    <button type="button" onClick={() => setSlot(s)} className="btn-secondary w-full">
                       {timeLabel(s.start, tz)}
-                      {props.group && <span className="ml-2 font-normal text-neutral-500">{s.seatsLeft} posti</span>}
+                      {props.group && <span className="ml-2 font-normal text-imm-blue-mid">{s.seatsLeft} posti</span>}
                     </button>
                   </li>
                 ))}
               </ul>
             </>
           ) : (
-            <p className="text-sm text-neutral-500">Scegli un giorno per vedere gli orari.</p>
+            <p className="text-sm text-imm-blue-mid">Scegli un giorno per vedere gli orari.</p>
           )}
         </aside>
       )}
