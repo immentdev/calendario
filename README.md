@@ -8,7 +8,26 @@ Strumento interno di prenotazione appuntamenti per il team Imment (alternativa a
 - **Fase 2 completata**: motore di disponibilità + `GET /api/slots`.
 - **Fase 3 completata**: pagina pubblica `/{host}/{evento}`, prenotazione (`POST /api/bookings`), conferma `/b/{token}`, collegamento Google Calendar dalla dashboard, evento con Meet.
 - **Fase 4 completata**: email via Gmail API, promemoria a 24 ore, annulla/riprogramma dal link, prenotazioni in dashboard.
-- Prossima: fase 5, brand Imment, deploy, rifinitura.
+- **Fase 5 completata** (tranne il deploy, vedi sotto): brand Imment, gestione di eventi e disponibilità da dashboard, configurazione di messa online.
+
+## Gestione da dashboard
+
+Ogni collega, dopo il primo accesso, trova in `/dashboard`: **Disponibilità** (fasce per giorno, più fasce al giorno, fuso orario, eccezioni per data come ferie o orari speciali) ed **Eventi** (titolo, indirizzo, durata, buffer, preavviso, limite giornaliero, posti per i webinar, domande personalizzate, attivo/disattivo; c'è il pulsante per creare i tre eventi standard Imment). Il seed (`npm run db:seed`) serve solo allo sviluppo locale e si rifiuta di girare se `DATABASE_URL` è impostato.
+
+## Messa online (Netlify + Supabase)
+
+Prerequisiti e ordine consigliato:
+
+1. **Segreti nuovi.** Un `.env.local` con segreti reali è finito nella cronologia di questo repository (pubblico). Prima di andare online: nuovo segreto del client Google (Google Cloud, Client, aggiungi segreto e disattiva il vecchio), nuovi `AUTH_SECRET`, `TOKEN_ENCRYPTION_KEY`, `CRON_SECRET` (`openssl rand -base64 32` ciascuno). Meglio rendere il repository privato.
+2. **Database Supabase.** Serve un progetto attivo (il piano gratuito ne consente 2 per account). In *Connect* prendi la stringa **Transaction pooler** (porta 6543, IPv4: la connessione diretta è solo IPv6 e dalle funzioni serverless non raggiunge il database).
+3. **Secret del repository GitHub** (Settings, Secrets and variables, Actions): `DATABASE_URL` (stringa del punto 2), `APP_URL` (indirizzo pubblico, senza slash finale), `CRON_SECRET`.
+4. **Migrazioni.** Actions, "Migrazioni database", Run workflow. Da rilanciare dopo ogni modifica dello schema.
+5. **Netlify.** Add new project, importa il repository, branch principale. Variabili d'ambiente: `DATABASE_URL`, `AUTH_SECRET`, `AUTH_GOOGLE_ID`, `AUTH_GOOGLE_SECRET`, `TOKEN_ENCRYPTION_KEY`, `CRON_SECRET`, `APP_URL`, `ALLOWED_DOMAIN`, `ADMIN_EMAILS`. Il primo deploy va controllato: Next.js 16 con `cacheComponents` e `proxy.ts` è recente, verifica sulla anteprima che login, `/api/slots` e il cron rispondano.
+6. **Google Cloud.** Aggiungi agli URI di reindirizzamento `{APP_URL}/api/auth/callback/google` e `{APP_URL}/api/google/callback`.
+7. **Primo accesso.** Chi è in `ADMIN_EMAILS` diventa admin. Ogni collega fa login, collega il calendario (anche per ottenere il permesso di invio email), imposta orari ed eventi.
+8. **Promemoria.** Il workflow `reminders.yml` gira solo dal branch predefinito: serve il merge su `main`. Chiama ogni 15 minuti `/api/cron/reminders` e tiene attivo il database.
+
+Sviluppo locale: PGlite apre la cartella dati con un solo processo. Con `npm run dev` possono comparire errori "PGlite failed to initialize" da processi paralleli; con `npm run build && npm start` no.
 
 ## Email, annullamenti e promemoria
 
