@@ -3,6 +3,7 @@ import { connection } from "next/server";
 import { and, asc, eq, gt, inArray } from "drizzle-orm";
 import { auth, signOut } from "@/auth";
 import { db, schema } from "@/db";
+import { listEventsFor } from "@/lib/teams";
 import { formatWhen } from "@/lib/emails";
 import Link from "next/link";
 import { CancelBookingButton } from "./cancel-button";
@@ -27,21 +28,21 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const flash = google ? FLASH[google] : undefined;
 
   const upcoming = await db
-    .select({ id: schema.bookings.id, startsAt: schema.bookings.startsAt, endsAt: schema.bookings.endsAt, meetUrl: schema.bookings.meetUrl, title: schema.eventTypes.title })
+    .select({ id: schema.bookings.id, parentId: schema.bookings.parentBookingId, startsAt: schema.bookings.startsAt, endsAt: schema.bookings.endsAt, meetUrl: schema.bookings.meetUrl, title: schema.eventTypes.title })
     .from(schema.bookings)
     .innerJoin(schema.eventTypes, eq(schema.eventTypes.id, schema.bookings.eventTypeId))
     .where(and(eq(schema.bookings.hostId, session.user.id), eq(schema.bookings.status, "confirmed"), gt(schema.bookings.startsAt, new Date())))
     .orderBy(asc(schema.bookings.startsAt))
     .limit(50);
   const guests = upcoming.length
-    ? await db.select().from(schema.attendees).where(and(inArray(schema.attendees.bookingId, upcoming.map((u) => u.id)), eq(schema.attendees.status, "confirmed")))
+    ? await db.select().from(schema.attendees).where(and(inArray(schema.attendees.bookingId, upcoming.map((u) => u.parentId ?? u.id)), eq(schema.attendees.status, "confirmed")))
     : [];
   const hostTz = (await db.query.users.findFirst({ where: eq(schema.users.id, session.user.id) }))?.timezone ?? "Europe/Rome";
 
   const rulesCount = (await db.select({ id: schema.availabilityRules.id }).from(schema.availabilityRules).where(eq(schema.availabilityRules.userId, session.user.id)).limit(1)).length;
   const [connected, events] = await Promise.all([
     db.query.calendarConnections.findFirst({ where: eq(schema.calendarConnections.userId, session.user.id) }),
-    db.select().from(schema.eventTypes).where(eq(schema.eventTypes.ownerId, session.user.id)),
+    listEventsFor(session.user.id),
   ]);
 
   return (
@@ -61,6 +62,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       <nav aria-label="Sezioni" className="mt-4 flex flex-wrap gap-2">
         <Link href="/dashboard/availability" className="btn-secondary">Disponibilità</Link>
         <Link href="/dashboard/events" className="btn-secondary">Eventi</Link>
+        <Link href="/dashboard/teams" className="btn-secondary">Team</Link>
       </nav>
 
       {flash && (
@@ -109,14 +111,14 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
         {upcoming.length === 0 && <p className="mt-2 text-sm text-imm-blue-mid">Nessun appuntamento in programma.</p>}
         <ul className="mt-2 divide-y divide-imm-neutral-mid">
           {upcoming.map((u) => {
-            const g = guests.filter((x) => x.bookingId === u.id);
+            const g = guests.filter((x) => x.bookingId === (u.parentId ?? u.id));
             return (
               <li key={u.id} className="py-3 text-sm">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <span className="font-medium capitalize">{formatWhen(u.startsAt, u.endsAt, hostTz)}</span>
                   <CancelBookingButton bookingId={u.id} attendees={g.length} />
                 </div>
-                <div className="text-imm-blue-dark">{u.title}</div>
+                <div className="text-imm-blue-dark">{u.title}{u.parentId && <span className="text-imm-blue-mid"> · come co-host</span>}</div>
                 <ul className="mt-1 text-imm-blue-mid">
                   {g.map((a) => (
                     <li key={a.id}>
@@ -137,10 +139,10 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       <section className="mt-6 card p-4">
         <h2 className="font-medium">Le tue pagine di prenotazione</h2>
         <ul className="mt-2 space-y-1 text-sm">
-          {events.map((e) => (
+          {events.map(({ event: e, teamSlug, teamName }) => (
             <li key={e.id}>
-              <a className="link" href={`/${session.user.slug}/${e.slug}`}>/{session.user.slug}/{e.slug}</a>
-              <span className="text-imm-blue-mid"> · {e.title}{e.active ? "" : " (disattivo)"}</span>
+              <a className="link" href={`/${teamSlug ?? session.user.slug}/${e.slug}`}>/{teamSlug ?? session.user.slug}/{e.slug}</a>
+              <span className="text-imm-blue-mid"> · {e.title}{teamName ? ` (team ${teamName})` : ""}{e.active ? "" : " (disattivo)"}</span>
             </li>
           ))}
           {events.length === 0 && <li className="text-imm-blue-mid">Nessun tipo di evento ancora.</li>}

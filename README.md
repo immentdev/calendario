@@ -10,6 +10,22 @@ Strumento interno di prenotazione appuntamenti per il team Imment (alternativa a
 - **Fase 4 completata**: email via Gmail API, promemoria a 24 ore, annulla/riprogramma dal link, prenotazioni in dashboard.
 - **Fase 5 completata** (tranne il deploy, vedi sotto): brand Imment, gestione di eventi e disponibilità da dashboard, configurazione di messa online.
 
+- **Fase 6**: team e modalità di assegnazione (round robin, collettivo, host a scelta), vedi sotto.
+
+## Team e modalità
+
+Un **team** ha un indirizzo pubblico suo (`/{slug-del-team}/{evento}`, nello stesso spazio degli indirizzi personali) e più persone dietro. Si gestisce da `/dashboard/teams`: le persone si aggiungono per email (devono aver fatto almeno un accesso all'app), ognuna collega il proprio calendario Google. Tutte le persone del team possono modificare persone ed eventi del team.
+
+Modalità degli eventi di team:
+
+- **Round robin**: chi prenota vede gli orari liberi per almeno una persona; l'app assegna chi risponde, *in modo equo* (meno appuntamenti negli ultimi 30 giorni e in futuro) o *in ordine di priorità*. Se due prenotazioni arrivano insieme sullo stesso orario finiscono su persone diverse; riprogrammando si tiene la stessa persona quando è libera.
+- **Collettivo**: partecipano tutte le persone scelte insieme; si offrono solo gli orari liberi per tutte. L'evento Google nasce sul calendario della prima persona (per priorità) e le altre sono invitate. Per ogni co-host c'è una riga "ombra" nel DB, così il vincolo anti doppia prenotazione vale anche per loro.
+- **Host a scelta**: chi prenota sceglie prima la persona, poi l'orario.
+
+Regole: negli eventi di team ogni persona deve avere il calendario collegato (senza, non riceve prenotazioni; in un evento collettivo, se ne manca una non si offre nulla). Gli eventi di gruppo (webinar) restano personali.
+
+Messa online: la migrazione `0004` è solo additiva (tabelle e colonne nuove). Va lanciata dal workflow "Migrazioni database" **prima** di pubblicare il codice nuovo.
+
 ## Gestione da dashboard
 
 Ogni collega, dopo il primo accesso, trova in `/dashboard`: **Disponibilità** (fasce per giorno, più fasce al giorno, fuso orario, eccezioni per data come ferie o orari speciali) ed **Eventi** (titolo, indirizzo, durata, buffer, preavviso, limite giornaliero, posti per i webinar, domande personalizzate, attivo/disattivo; c'è il pulsante per creare i tre eventi standard Imment). Il seed (`npm run db:seed`) serve solo allo sviluppo locale e si rifiuta di girare se `DATABASE_URL` è impostato.
