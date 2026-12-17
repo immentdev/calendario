@@ -143,3 +143,39 @@ body {
     animation: none !important;
   }
 }
+
+/* Tema "calendly" (predefinito): sovrascrive i token Imment. NEXT_PUBLIC_THEME=imment ripristina il brand. */
+html[data-theme="calendly"] {
+  --color-imm-blue: #006bff;
+  --color-imm-blue-mid: #476788;
+  --color-imm-blue-dark: #1a1a1a;
+  --color-imm-yellow: #006bff;
+  --color-imm-yellow-dark: #0053c7;
+  --color-imm-neutral: #f8f9fb;
+  --color-imm-neutral-mid: #e6e9ed;
+  --shadow-imm: 0 1px 8px rgb(0 0 0 / 0.1);
+}
+html[data-theme="calendly"] .btn-primary {
+  color: #fff;
+  border-radius: 8px;
+}
+html[data-theme="calendly"] .btn-secondary,
+html[data-theme="calendly"] .btn-danger,
+html[data-theme="calendly"] .field {
+  border-radius: 8px;
+}
+html[data-theme="calendly"] .card {
+  border-color: transparent;
+  border-radius: 12px;
+}
+/* Le pagine pubbliche di prenotazione non hanno header né footer di brand, come Calendly. */
+html[data-theme="calendly"] body:has(.cal-page) > header,
+html[data-theme="calendly"] body:has(.cal-page) > footer {
+  display: none;
+}
+html[data-theme="calendly"] body:has(.cal-page) {
+  background: #fff;
+}
+.thin-scroll {
+  scrollbar-width: thin;
+}
