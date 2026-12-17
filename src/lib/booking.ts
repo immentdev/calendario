@@ -1,8 +1,9 @@
-import { and, eq, gt, ne, sql } from "drizzle-orm";
+import { and, eq, gt, gte, inArray, ne, sql } from "drizzle-orm";
 import { DateTime } from "luxon";
 import { z } from "zod";
 import { db as defaultDb, schema, type Db } from "@/db";
 import { loadSlots, NotFoundError, type Deps as LoadDeps } from "@/lib/availability/load";
+import { resolveTarget, type EventRow, type UserRow } from "@/lib/availability/target";
 import { decryptSecret } from "@/lib/crypto";
 import { bookedEmail, hostNoticeEmail, rescheduledEmail } from "@/lib/emails";
 import { realMailer, trySend, type Mailer } from "@/lib/notify";
@@ -15,7 +16,7 @@ import {
   type GuestInput,
 } from "@/lib/google";
 
-const { users, eventTypes, bookings, attendees, calendarConnections } = schema;
+const { users, eventTypes, bookings, attendees, calendarConnections, teams } = schema;
 
 export class SlotUnavailableError extends Error {}
 export class AlreadyBookedError extends Error {}
@@ -55,14 +56,17 @@ export type BookingDeps = LoadDeps & {
   google?: GoogleClient;
   mailer?: Mailer;
   /** Riprogrammazione: la vecchia prenotazione/partecipante da ignorare nei controlli. */
-  replaces?: { bookingId: string; attendeeId: string; oldStart: Date };
+  replaces?: { bookingId: string; attendeeId: string; oldStart: Date; /** Round robin: si prova prima con lo stesso host di prima. */ hostId?: string };
 };
 
 const validZone = (tz: string) => DateTime.local().setZone(tz).isValid;
 
 const Input = z.object({
+  /** Slug dell'utente (evento personale) o del team (evento di team). */
   hostSlug: z.string().min(1),
   eventSlug: z.string().min(1),
+  /** Eventi "host a scelta": slug della persona scelta. */
+  pick: z.string().max(60).optional(),
   start: z.date(),
   name: z.string().trim().min(1, "Inserisci il nome").max(120),
   email: z.string().trim().toLowerCase().email("Email non valida").max(200),
@@ -124,6 +128,26 @@ function cleanAnswers(
   return out;
 }
 
+/** Round robin: in che ordine provare gli host candidati per uno slot. */
+async function orderRoundRobin(db: Db, event: EventRow, hosts: UserRow[], candidateIds: string[], now: Date, preferId?: string) {
+  const byId = new Map(hosts.map((h, i) => [h.id, { h, i }]));
+  const ids = candidateIds.filter((id) => byId.has(id));
+  const counts = new Map<string, number>();
+  if (event.rrStrategy === "balanced" && ids.length > 1) {
+    // Distribuzione equa: meno appuntamenti negli ultimi 30 giorni e in futuro = prima in coda.
+    const since = new Date(now.getTime() - 30 * 24 * 3600_000);
+    const rows = await db
+      .select({ hostId: bookings.hostId, n: sql<number>`count(*)::int` })
+      .from(bookings)
+      .where(and(eq(bookings.eventTypeId, event.id), eq(bookings.status, "confirmed"), sql`${bookings.parentBookingId} is null`, gte(bookings.startsAt, since), inArray(bookings.hostId, ids)))
+      .groupBy(bookings.hostId);
+    for (const r of rows) counts.set(r.hostId, r.n);
+  }
+  ids.sort((a, b) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0) || byId.get(a)!.i - byId.get(b)!.i);
+  if (preferId && ids.includes(preferId)) ids.splice(0, 0, ...ids.splice(ids.indexOf(preferId), 1));
+  return ids.map((id) => byId.get(id)!.h);
+}
+
 export async function createBooking(raw: BookingInput, deps: BookingDeps = {}): Promise<BookingResult> {
   const parsed = Input.safeParse(raw);
   if (!parsed.success) {
@@ -135,109 +159,142 @@ export async function createBooking(raw: BookingInput, deps: BookingDeps = {}): 
   const db: Db = deps.db ?? defaultDb;
   const google = deps.google ?? realGoogle;
   const mailer = deps.mailer ?? realMailer;
+  const now = deps.now ?? new Date();
 
-  const host = await db.query.users.findFirst({ where: eq(users.slug, input.hostSlug) });
-  if (!host) throw new NotFoundError("Host non trovato");
-  const event = await db.query.eventTypes.findFirst({
-    where: and(eq(eventTypes.ownerId, host.id), eq(eventTypes.slug, input.eventSlug), eq(eventTypes.active, true)),
-  });
-  if (!event) throw new NotFoundError("Evento non trovato");
+  const target = await resolveTarget(db, input.hostSlug, input.eventSlug);
+  if (!target) throw new NotFoundError("Evento non trovato");
+  const { event, team } = target;
 
   const answers = cleanAnswers(event.customFields, input.answers);
-  const guestTz = input.timezone && validZone(input.timezone) ? input.timezone : host.timezone;
+  const guestTz = input.timezone && validZone(input.timezone) ? input.timezone : target.primary.timezone;
 
-  // 1) Lo slot deve essere uno di quelli che il motore offre ORA (include il calendario Google).
-  const day = DateTime.fromJSDate(input.start, { zone: host.timezone }).toISODate()!;
-  const offered = await loadSlots(input.hostSlug, input.eventSlug, { from: day, to: day }, { ...deps, excludeBookingId: deps.replaces?.bookingId });
+  // 1) Lo slot deve essere uno di quelli che il motore offre ORA (include i calendari Google di tutti gli host).
+  const day = DateTime.fromJSDate(input.start, { zone: target.primary.timezone }).toISODate()!;
+  const offered = await loadSlots(input.hostSlug, input.eventSlug, { from: day, to: day }, { ...deps, pickHost: input.pick, excludeBookingId: deps.replaces?.bookingId });
   const slot = offered.slots.find((s) => s.start === input.start.toISOString());
-  if (!slot || slot.seatsLeft <= 0) throw new SlotUnavailableError("Slot non più disponibile");
+  const candidateIds = offered.assign[input.start.toISOString()] ?? [];
+  if (!slot || slot.seatsLeft <= 0 || candidateIds.length === 0) throw new SlotUnavailableError("Slot non più disponibile");
   const end = new Date(slot.end);
 
-  // 2) Anti-abuso: poche prenotazioni future attive per la stessa email con lo stesso host.
+  // Chi sarà l'host principale (e, negli eventi collettivi, chi lo affianca).
+  let leads: UserRow[];
+  let cohosts: UserRow[] = [];
+  if (event.mode === "collective") {
+    leads = [target.hosts[0]];
+    cohosts = target.hosts.slice(1);
+  } else if (event.mode === "round_robin") {
+    leads = await orderRoundRobin(db, event, target.hosts, candidateIds, now, deps.replaces?.hostId);
+  } else {
+    leads = target.hosts.filter((h) => candidateIds.includes(h.id));
+  }
+  if (leads.length === 0) throw new SlotUnavailableError("Slot non più disponibile");
+
+  // 2) Anti-abuso: poche prenotazioni future attive per la stessa email (con lo stesso host, o con lo stesso evento di team).
   const [{ n }] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(attendees)
     .innerJoin(bookings, eq(bookings.id, attendees.bookingId))
     .where(
       and(
-        eq(bookings.hostId, host.id),
+        team ? eq(bookings.eventTypeId, event.id) : eq(bookings.hostId, target.primary.id),
         eq(attendees.email, input.email),
         deps.replaces ? ne(attendees.id, deps.replaces.attendeeId) : undefined,
         eq(attendees.status, "confirmed"),
         eq(bookings.status, "confirmed"),
-        gt(bookings.startsAt, deps.now ?? new Date()),
+        gt(bookings.startsAt, now),
       ),
     );
   if (n >= MAX_ACTIVE_BOOKINGS_PER_EMAIL) throw new TooManyBookingsError("Troppe prenotazioni attive");
 
-  // 3) Scrittura atomica. Il vincolo di esclusione del DB è l'ultima difesa dalle doppie prenotazioni.
+  // 3) Scrittura atomica. Il vincolo di esclusione del DB è l'ultima difesa dalle doppie prenotazioni:
+  //    nel round robin, se il primo candidato è stato appena occupato si prova il successivo.
   let bookingId = "";
   let attendeeId = "";
   let manageToken = "";
   let joined = false;
   let existingGoogle: { googleEventId: string | null; meetUrl: string | null } = { googleEventId: null, meetUrl: null };
 
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await db.transaction(async (tx) => {
-        let booking: { id: string; googleEventId: string | null; meetUrl: string | null } | undefined;
-        joined = false;
+  const tryLead = async (host: UserRow): Promise<boolean> => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await db.transaction(async (tx) => {
+          let booking: { id: string; googleEventId: string | null; meetUrl: string | null } | undefined;
+          joined = false;
 
-        if (event.capacity > 1) {
-          // Webinar: si entra in uno slot esistente se c'è posto (riga bloccata per evitare overbooking).
-          const [existing] = await tx
-            .select({ id: bookings.id, googleEventId: bookings.googleEventId, meetUrl: bookings.meetUrl })
-            .from(bookings)
-            .where(and(eq(bookings.eventTypeId, event.id), eq(bookings.startsAt, input.start), eq(bookings.status, "confirmed")))
-            .for("update");
-          if (existing) {
-            const [{ taken }] = await tx
-              .select({ taken: sql<number>`count(*)::int` })
-              .from(attendees)
-              .where(and(eq(attendees.bookingId, existing.id), eq(attendees.status, "confirmed")));
-            if (taken >= event.capacity) throw new SlotUnavailableError("Posti esauriti");
-            booking = existing;
-            joined = true;
+          if (event.capacity > 1) {
+            // Webinar: si entra in uno slot esistente se c'è posto (riga bloccata per evitare overbooking).
+            const [existing] = await tx
+              .select({ id: bookings.id, googleEventId: bookings.googleEventId, meetUrl: bookings.meetUrl })
+              .from(bookings)
+              .where(and(eq(bookings.eventTypeId, event.id), eq(bookings.startsAt, input.start), eq(bookings.status, "confirmed")))
+              .for("update");
+            if (existing) {
+              const [{ taken }] = await tx
+                .select({ taken: sql<number>`count(*)::int` })
+                .from(attendees)
+                .where(and(eq(attendees.bookingId, existing.id), eq(attendees.status, "confirmed")));
+              if (taken >= event.capacity) throw new SlotUnavailableError("Posti esauriti");
+              booking = existing;
+              joined = true;
+            }
           }
+
+          if (!booking) {
+            const [created] = await tx
+              .insert(bookings)
+              .values({ eventTypeId: event.id, hostId: host.id, startsAt: input.start, endsAt: end })
+              .returning({ id: bookings.id, googleEventId: bookings.googleEventId, meetUrl: bookings.meetUrl });
+            booking = created;
+            // Evento collettivo: una riga "ombra" per ogni co-host, così il vincolo anti-sovrapposizione vale anche per loro.
+            if (cohosts.length > 0) {
+              await tx.insert(bookings).values(
+                cohosts.map((c) => ({ eventTypeId: event.id, hostId: c.id, startsAt: input.start, endsAt: end, parentBookingId: created.id })),
+              );
+            }
+          }
+
+          // Se l'iscritto aveva annullato prima, riattiva la riga invece di duplicarla.
+          const [prev] = await tx
+            .select()
+            .from(attendees)
+            .where(and(eq(attendees.bookingId, booking.id), eq(attendees.email, input.email)));
+          if (prev && prev.status === "confirmed") throw new AlreadyBookedError("Già prenotato");
+          const [att] = prev
+            ? await tx.update(attendees).set({ status: "confirmed", name: input.name, answers, timezone: guestTz }).where(eq(attendees.id, prev.id)).returning()
+            : await tx.insert(attendees).values({ bookingId: booking.id, name: input.name, email: input.email, answers, timezone: guestTz }).returning();
+
+          bookingId = booking.id;
+          attendeeId = att.id;
+          manageToken = att.manageToken;
+          existingGoogle = { googleEventId: booking.googleEventId, meetUrl: booking.meetUrl };
+        });
+        return true;
+      } catch (e) {
+        const code = pgCode(e);
+        if (code === EXCLUSION_VIOLATION) {
+          // Webinar: un altro iscritto ha creato lo slot un attimo prima di noi -> riprova come "entra".
+          if (event.capacity > 1 && attempt < 2) continue;
+          return false;
         }
-
-        if (!booking) {
-          const [created] = await tx
-            .insert(bookings)
-            .values({ eventTypeId: event.id, hostId: host.id, startsAt: input.start, endsAt: end })
-            .returning({ id: bookings.id, googleEventId: bookings.googleEventId, meetUrl: bookings.meetUrl });
-          booking = created;
-        }
-
-        // Se l'iscritto aveva annullato prima, riattiva la riga invece di duplicarla.
-        const [prev] = await tx
-          .select()
-          .from(attendees)
-          .where(and(eq(attendees.bookingId, booking.id), eq(attendees.email, input.email)));
-        if (prev && prev.status === "confirmed") throw new AlreadyBookedError("Già prenotato");
-        const [att] = prev
-          ? await tx.update(attendees).set({ status: "confirmed", name: input.name, answers, timezone: guestTz }).where(eq(attendees.id, prev.id)).returning()
-          : await tx.insert(attendees).values({ bookingId: booking.id, name: input.name, email: input.email, answers, timezone: guestTz }).returning();
-
-        bookingId = booking.id;
-        attendeeId = att.id;
-        manageToken = att.manageToken;
-        existingGoogle = { googleEventId: booking.googleEventId, meetUrl: booking.meetUrl };
-      });
-      break;
-    } catch (e) {
-      const code = pgCode(e);
-      if (code === EXCLUSION_VIOLATION) {
-        // Webinar: un altro iscritto ha creato lo slot un attimo prima di noi -> riprova come "entra".
-        if (event.capacity > 1 && attempt < 2) continue;
-        throw new SlotUnavailableError("Slot appena occupato");
+        if (code === UNIQUE_VIOLATION) throw new AlreadyBookedError("Già prenotato");
+        throw e;
       }
-      if (code === UNIQUE_VIOLATION) throw new AlreadyBookedError("Già prenotato");
-      throw e;
+    }
+  };
+
+  let lead: UserRow | null = null;
+  for (const candidate of leads) {
+    if (await tryLead(candidate)) {
+      lead = candidate;
+      break;
     }
   }
+  if (!lead) throw new SlotUnavailableError("Slot appena occupato");
+  const host = lead;
+  const hostLabel = [host, ...cohosts].map((h) => h.name).join(" e ");
 
-  // 4) Evento Google con Meet. Se l'host ha il calendario collegato e Google fallisce, annulliamo:
+  // 4) Evento Google con Meet, sul calendario dell'host principale (i co-host sono invitati).
+  //    Se l'host ha il calendario collegato e Google fallisce, annulliamo:
   //    una prenotazione assente dal calendario dell'host è un conflitto in attesa di succedere.
   const connection = await db.query.calendarConnections.findFirst({ where: eq(calendarConnections.userId, host.id) });
   let meetUrl: string | null = existingGoogle.meetUrl;
@@ -264,7 +321,7 @@ export async function createBooking(raw: BookingInput, deps: BookingDeps = {}): 
           start: input.start,
           end,
           timezone: host.timezone,
-          guests: [{ email: input.email, name: input.name }],
+          guests: [{ email: input.email, name: input.name }, ...cohosts.map((c) => ({ email: c.email, name: c.name }))],
           requestId: bookingId,
         });
         meetUrl = created.meetUrl;
@@ -273,14 +330,17 @@ export async function createBooking(raw: BookingInput, deps: BookingDeps = {}): 
     } catch (e) {
       console.error("google booking error", e);
       await db.update(attendees).set({ status: "cancelled" }).where(eq(attendees.id, attendeeId));
-      if (!joined) await db.update(bookings).set({ status: "cancelled" }).where(eq(bookings.id, bookingId));
+      if (!joined) {
+        await db.update(bookings).set({ status: "cancelled" }).where(eq(bookings.id, bookingId));
+        await db.update(bookings).set({ status: "cancelled" }).where(eq(bookings.parentBookingId, bookingId));
+      }
       throw new CalendarError("Impossibile creare l'evento sul calendario");
     }
   }
 
-  // 5) Email (non bloccanti): conferma all'ospite e avviso all'host.
+  // 5) Email (non bloccanti): conferma all'ospite e avviso all'host principale.
   const ctx = {
-    guestName: input.name, hostName: host.name, eventTitle: event.title,
+    guestName: input.name, hostName: hostLabel, eventTitle: event.title,
     start: input.start, end, meetUrl, manageUrl: `${appUrl()}/b/${manageToken}`,
   };
   const from = { name: host.name, email: host.email };
@@ -301,7 +361,7 @@ export async function createBooking(raw: BookingInput, deps: BookingDeps = {}): 
     start: input.start.toISOString(),
     end: end.toISOString(),
     meetUrl,
-    hostName: host.name,
+    hostName: hostLabel,
     eventTitle: event.title,
   };
 }
@@ -328,7 +388,9 @@ export async function getBookingByToken(token: string, db: Db = defaultDb) {
       attendeeId: attendees.id,
       bookingId: bookings.id,
       eventKind: eventTypes.kind,
+      eventMode: eventTypes.mode,
       hostSlug: users.slug,
+      teamSlug: teams.slug,
       eventSlug: eventTypes.slug,
       startsAt: bookings.startsAt,
       endsAt: bookings.endsAt,
@@ -342,7 +404,25 @@ export async function getBookingByToken(token: string, db: Db = defaultDb) {
     .innerJoin(bookings, eq(bookings.id, attendees.bookingId))
     .innerJoin(eventTypes, eq(eventTypes.id, bookings.eventTypeId))
     .innerJoin(users, eq(users.id, bookings.hostId))
+    .leftJoin(teams, eq(teams.id, eventTypes.teamId))
     .where(eq(attendees.manageToken, token));
-  return row ?? null;
+  if (!row) return null;
+  // Eventi collettivi: i nomi di tutti gli host.
+  let hostName = row.hostName;
+  if (row.eventMode === "collective") {
+    const others = await db
+      .select({ name: users.name })
+      .from(bookings)
+      .innerJoin(users, eq(users.id, bookings.hostId))
+      .where(eq(bookings.parentBookingId, row.bookingId));
+    hostName = [row.hostName, ...others.map((o) => o.name)].join(" e ");
+  }
+  return {
+    ...row,
+    hostName,
+    /** Primo pezzo dell'indirizzo pubblico dell'evento: team o persona. */
+    publicSlug: row.teamSlug ?? row.hostSlug,
+    /** "Host a scelta": la persona scelta va ripassata al motore degli slot. */
+    pick: row.eventMode === "host_choice" ? row.hostSlug : undefined,
+  };
 }
-

@@ -3,6 +3,8 @@ import {
   boolean,
   index,
   integer,
+  primaryKey,
+  type AnyPgColumn,
   jsonb,
   pgEnum,
   pgTable,
@@ -15,6 +17,10 @@ import {
 
 export const roleEnum = pgEnum("role", ["admin", "member"]);
 export const eventKindEnum = pgEnum("event_kind", ["one_to_one", "group"]);
+/** solo = un host (evento personale); gli altri sono eventi di team. */
+export const schedulingModeEnum = pgEnum("scheduling_mode", ["solo", "round_robin", "collective", "host_choice"]);
+/** Round robin: balanced = a chi ha meno appuntamenti, priority = in ordine di priorità. */
+export const rrStrategyEnum = pgEnum("rr_strategy", ["balanced", "priority"]);
 export const bookingStatusEnum = pgEnum("booking_status", ["confirmed", "cancelled"]);
 
 /** Campo custom del form di prenotazione (salvato in event_types.custom_fields). */
@@ -80,6 +86,27 @@ export const availabilityOverrides = pgTable(
   (t) => [index("availability_overrides_user_date_idx").on(t.userId, t.date)],
 );
 
+/** Team: più persone dietro lo stesso indirizzo pubblico /{slug}/{evento}. Lo slug è nello stesso spazio degli utenti. */
+export const teams = pgTable("teams", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const teamMembers = pgTable(
+  "team_members",
+  {
+    teamId: uuid("team_id").notNull().references(() => teams.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    /** Più basso = prima, nel round robin per priorità e come host principale degli eventi collettivi. */
+    priority: integer("priority").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.teamId, t.userId] }), index("team_members_user_idx").on(t.userId)],
+);
+
 export const eventTypes = pgTable(
   "event_types",
   {
@@ -101,9 +128,26 @@ export const eventTypes = pgTable(
     dailyLimit: integer("daily_limit"),
     customFields: jsonb("custom_fields").$type<CustomField[]>().notNull().default([]),
     active: boolean("active").notNull().default(true),
+    /** Valorizzato per gli eventi di team: l'indirizzo pubblico è /{slug del team}/{slug}. */
+    teamId: uuid("team_id").references(() => teams.id, { onDelete: "cascade" }),
+    mode: schedulingModeEnum("mode").notNull().default("solo"),
+    rrStrategy: rrStrategyEnum("rr_strategy").notNull().default("balanced"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("event_types_owner_slug_idx").on(t.ownerId, t.slug)],
+  (t) => [
+    uniqueIndex("event_types_owner_slug_idx").on(t.ownerId, t.slug).where(sql`${t.teamId} is null`),
+    uniqueIndex("event_types_team_slug_idx").on(t.teamId, t.slug).where(sql`${t.teamId} is not null`),
+  ],
+);
+
+/** Chi partecipa a un evento di team (sottoinsieme dei membri). */
+export const eventTypeHosts = pgTable(
+  "event_type_hosts",
+  {
+    eventTypeId: uuid("event_type_id").notNull().references(() => eventTypes.id, { onDelete: "cascade" }),
+    userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.eventTypeId, t.userId] })],
 );
 
 /**
@@ -127,9 +171,13 @@ export const bookings = pgTable(
     status: bookingStatusEnum("status").notNull().default("confirmed"),
     googleEventId: text("google_event_id"),
     meetUrl: text("meet_url"),
+    /** Eventi collettivi: ogni co-host ha una riga "ombra" che punta alla prenotazione principale,
+     *  così il vincolo anti-sovrapposizione per host vale anche per lui. */
+    parentBookingId: uuid("parent_booking_id").references((): AnyPgColumn => bookings.id, { onDelete: "cascade" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
+    index("bookings_parent_idx").on(t.parentBookingId),
     index("bookings_host_starts_idx").on(t.hostId, t.startsAt),
     index("bookings_event_type_idx").on(t.eventTypeId, t.startsAt),
   ],

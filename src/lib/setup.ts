@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { DateTime } from "luxon";
 import { z } from "zod";
 import { db as defaultDb, schema, type Db } from "@/db";
@@ -6,7 +6,7 @@ import { pgCode } from "@/lib/booking";
 import { slugify } from "@/lib/slug";
 import { STANDARD_EVENTS } from "@/lib/templates";
 
-const { eventTypes, availabilityRules, availabilityOverrides, users } = schema;
+const { eventTypes, availabilityRules, availabilityOverrides, users, teamMembers, eventTypeHosts } = schema;
 
 export class SetupValidationError extends Error {
   constructor(public fields: Record<string, string>) {
@@ -50,6 +50,11 @@ export const EventInput = z.object({
   dailyLimit: z.coerce.number().int().min(1).max(50).nullish(),
   active: z.boolean().default(true),
   customFields: z.array(FieldInput).max(12, "Massimo 12 domande").default([]),
+  /** Eventi di team: a quale team appartiene, come si assegna chi risponde e chi partecipa. */
+  teamId: z.string().uuid().nullish(),
+  mode: z.enum(["solo", "round_robin", "collective", "host_choice"]).default("solo"),
+  rrStrategy: z.enum(["balanced", "priority"]).default("balanced"),
+  hostIds: z.array(z.string().uuid()).max(50).default([]),
 });
 export type EventInputType = z.input<typeof EventInput>;
 
@@ -70,7 +75,7 @@ function normalizeFields(fields: z.output<typeof FieldInput>[]): { fields: schem
   return { fields: out, errors };
 }
 
-export async function saveEventType(ownerId: string, id: string | null, raw: EventInputType, db: Db = defaultDb) {
+export async function saveEventType(userId: string, id: string | null, raw: EventInputType, db: Db = defaultDb) {
   const parsed = EventInput.safeParse(raw);
   if (!parsed.success) {
     const fields: Record<string, string> = {};
@@ -81,23 +86,58 @@ export async function saveEventType(ownerId: string, id: string | null, raw: Eve
   const { fields: customFields, errors } = normalizeFields(v.customFields);
   if (Object.keys(errors).length) throw new SetupValidationError(errors);
 
+  // L'evento è personale o di un team. Il team non si cambia dopo la creazione.
+  let existing: typeof eventTypes.$inferSelect | undefined;
+  if (id) {
+    existing = await db.query.eventTypes.findFirst({ where: eq(eventTypes.id, id) });
+    if (!existing) throw new NotFoundError("Evento non trovato");
+  }
+  const teamId = existing ? existing.teamId : (v.teamId ?? null);
+  if (teamId) {
+    const member = await db.query.teamMembers.findFirst({ where: and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId)) });
+    if (!member) throw new NotFoundError("Team non trovato");
+  } else if (existing && existing.ownerId !== userId) {
+    throw new NotFoundError("Evento non trovato");
+  }
+
+  const mode = teamId ? v.mode : "solo";
+  if (teamId && mode === "solo") throw new SetupValidationError({ mode: "Scegli come assegnare le prenotazioni" });
+  if (teamId && v.kind === "group") throw new SetupValidationError({ kind: "Gli eventi di gruppo (webinar) sono solo personali" });
+
+  let hostIds: string[] = [];
+  if (teamId) {
+    hostIds = [...new Set(v.hostIds)];
+    const members = hostIds.length
+      ? await db.select({ id: teamMembers.userId }).from(teamMembers).where(and(eq(teamMembers.teamId, teamId), inArray(teamMembers.userId, hostIds)))
+      : [];
+    if (members.length !== hostIds.length) throw new SetupValidationError({ hostIds: "Puoi scegliere solo persone del team" });
+    const min = mode === "collective" ? 2 : 1;
+    if (hostIds.length < min) {
+      throw new SetupValidationError({ hostIds: mode === "collective" ? "Un evento collettivo ha bisogno di almeno due persone" : "Scegli almeno una persona" });
+    }
+  }
+
   const values = {
     slug: v.slug, title: v.title, description: v.description, kind: v.kind,
     capacity: v.kind === "group" ? v.capacity : 1,
     durationMin: v.durationMin, bufferBeforeMin: v.bufferBeforeMin, bufferAfterMin: v.bufferAfterMin,
     minNoticeMin: Math.round(v.minNoticeHours * 60), maxDaysAhead: v.maxDaysAhead,
     dailyLimit: v.dailyLimit ?? null, active: v.active, customFields,
+    mode, rrStrategy: v.rrStrategy,
   };
   try {
-    if (id) {
-      const [row] = await db.update(eventTypes).set(values).where(and(eq(eventTypes.id, id), eq(eventTypes.ownerId, ownerId))).returning();
-      if (!row) throw new NotFoundError("Evento non trovato");
+    return await db.transaction(async (tx) => {
+      const [row] = existing
+        ? await tx.update(eventTypes).set(values).where(eq(eventTypes.id, existing.id)).returning()
+        : await tx.insert(eventTypes).values({ ownerId: userId, teamId, ...values }).returning();
+      if (teamId) {
+        await tx.delete(eventTypeHosts).where(eq(eventTypeHosts.eventTypeId, row.id));
+        await tx.insert(eventTypeHosts).values(hostIds.map((h) => ({ eventTypeId: row.id, userId: h })));
+      }
       return row;
-    }
-    const [row] = await db.insert(eventTypes).values({ ownerId, ...values }).returning();
-    return row;
+    });
   } catch (e) {
-    if (pgCode(e) === "23505") throw new SlugTakenError("Hai già un evento con questo indirizzo");
+    if (pgCode(e) === "23505") throw new SlugTakenError(teamId ? "Il team ha già un evento con questo indirizzo" : "Hai già un evento con questo indirizzo");
     throw e;
   }
 }
