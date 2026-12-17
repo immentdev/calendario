@@ -3,7 +3,7 @@ import { db, schema } from "@/db";
 import { isAdminEmail } from "./domain";
 import { RESERVED_SLUGS, slugify } from "./slug";
 
-const { users } = schema;
+const { users, teams } = schema;
 
 /** Crea l'utente al primo accesso (slug univoco derivato dal nome) o aggiorna nome/foto. */
 export async function upsertUserFromGoogle(p: {
@@ -25,7 +25,8 @@ export async function upsertUserFromGoogle(p: {
   const name = p.name || email.split("@")[0];
   const base = slugify(name);
   let slug = RESERVED_SLUGS.has(base) ? `${base}-1` : base;
-  for (let i = 2; await db.query.users.findFirst({ where: eq(users.slug, slug) }); i++) {
+  // Lo slug è condiviso con i team: nessuno dei due può prendere l'indirizzo dell'altro.
+  for (let i = 2; (await db.query.users.findFirst({ where: eq(users.slug, slug) })) || (await db.query.teams.findFirst({ where: eq(teams.slug, slug) })); i++) {
     slug = `${base}-${i}`;
   }
   const [created] = await db

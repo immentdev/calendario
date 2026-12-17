@@ -25,7 +25,7 @@ export default async function ReschedulePage({ params }: { params: Promise<{ tok
         {active && b.eventKind === "one_to_one" ? (
           <>
             <p className="mt-1 text-sm text-imm-blue-mid">Orario attuale: {formatWhen(b.startsAt, b.endsAt, tz)}</p>
-            <BookingClient hostSlug={b.hostSlug} eventSlug={b.eventSlug} hostTimezone={b.hostTimezone} group={false} fields={[]} reschedule={{ token }} />
+            <BookingClient hostSlug={b.publicSlug} eventSlug={b.eventSlug} hostTimezone={b.hostTimezone} group={false} fields={[]} pick={b.pick} mode={b.eventMode} reschedule={{ token }} />
           </>
         ) : (
           <p className="mt-4 text-sm text-imm-blue-dark">Questo appuntamento non può essere riprogrammato.</p>

@@ -11,7 +11,7 @@ import { cancelledEmail, hostNoticeEmail, reminderEmail } from "@/lib/emails";
 import { appUrl } from "@/lib/google";
 import { realMailer, trySend, type Mailer } from "@/lib/notify";
 
-const { users, eventTypes, bookings, attendees, calendarConnections } = schema;
+const { users, eventTypes, bookings, attendees, calendarConnections, teams } = schema;
 
 export class NotFoundError extends Error {}
 /** Già annullata, già passata o prenotazione non più attiva. */
@@ -27,11 +27,12 @@ export type ManageDeps = {
 
 async function loadCtx(db: Db, cond: SQL | undefined) {
   const [row] = await db
-    .select({ attendee: attendees, booking: bookings, event: eventTypes, host: users })
+    .select({ attendee: attendees, booking: bookings, event: eventTypes, host: users, team: teams })
     .from(attendees)
     .innerJoin(bookings, eq(bookings.id, attendees.bookingId))
     .innerJoin(eventTypes, eq(eventTypes.id, bookings.eventTypeId))
     .innerJoin(users, eq(users.id, bookings.hostId))
+    .leftJoin(teams, eq(teams.id, eventTypes.teamId))
     .where(cond);
   if (!row) return null;
   const connection = await db.query.calendarConnections.findFirst({ where: eq(calendarConnections.userId, row.host.id) });
@@ -71,6 +72,7 @@ async function cancelAttendee(c: Ctx, deps: Required<Pick<ManageDeps, "db" | "go
       .where(and(eq(attendees.bookingId, c.booking.id), eq(attendees.status, "confirmed")));
     if (remaining.length === 0) {
       await tx.update(bookings).set({ status: "cancelled" }).where(eq(bookings.id, c.booking.id));
+      await tx.update(bookings).set({ status: "cancelled" }).where(eq(bookings.parentBookingId, c.booking.id));
       bookingCancelled = true;
     }
   });
@@ -118,7 +120,10 @@ export async function cancelByToken(token: string, d: ManageDeps = {}) {
 export async function cancelBookingByHost(bookingId: string, hostId: string, d: ManageDeps = {}) {
   const deps = withDefaults(d);
   const { db, google, mailer } = deps;
-  const [b] = await db.select().from(bookings).where(and(eq(bookings.id, bookingId), eq(bookings.hostId, hostId)));
+  const [own] = await db.select().from(bookings).where(and(eq(bookings.id, bookingId), eq(bookings.hostId, hostId)));
+  if (!own) throw new NotFoundError("Prenotazione non trovata");
+  // Un co-host di un evento collettivo annulla la prenotazione principale (e quindi anche la propria riga).
+  const [b] = own.parentBookingId ? await db.select().from(bookings).where(eq(bookings.id, own.parentBookingId)) : [own];
   if (!b) throw new NotFoundError("Prenotazione non trovata");
   if (b.status !== "confirmed" || b.startsAt <= deps.now) throw new NotActiveError("Prenotazione non più modificabile");
 
@@ -132,9 +137,10 @@ export async function cancelBookingByHost(bookingId: string, hostId: string, d: 
   await db.transaction(async (tx) => {
     await tx.update(attendees).set({ status: "cancelled" }).where(and(eq(attendees.bookingId, b.id), eq(attendees.status, "confirmed")));
     await tx.update(bookings).set({ status: "cancelled" }).where(eq(bookings.id, b.id));
+    await tx.update(bookings).set({ status: "cancelled" }).where(eq(bookings.parentBookingId, b.id));
   });
 
-  const conn = ctxs[0]?.connection ?? (await db.query.calendarConnections.findFirst({ where: eq(calendarConnections.userId, hostId) }));
+  const conn = ctxs[0]?.connection ?? (await db.query.calendarConnections.findFirst({ where: eq(calendarConnections.userId, b.hostId) }));
   if (conn && b.googleEventId) {
     try {
       await google.deleteEvent({ refreshToken: conn.refreshToken, calendarId: conn.calendarId, eventId: b.googleEventId });
@@ -169,10 +175,12 @@ export async function rescheduleByToken(
     db.transaction(async (tx) => {
       await tx.update(attendees).set({ status: "cancelled" }).where(eq(attendees.id, c.attendee.id));
       await tx.update(bookings).set({ status: "cancelled" }).where(eq(bookings.id, c.booking.id));
+      await tx.update(bookings).set({ status: "cancelled" }).where(eq(bookings.parentBookingId, c.booking.id));
     });
   const restore = () =>
     db.transaction(async (tx) => {
       await tx.update(bookings).set({ status: "confirmed" }).where(eq(bookings.id, c.booking.id));
+      await tx.update(bookings).set({ status: "confirmed" }).where(eq(bookings.parentBookingId, c.booking.id));
       await tx.update(attendees).set({ status: "confirmed" }).where(eq(attendees.id, c.attendee.id));
     });
 
@@ -181,11 +189,12 @@ export async function rescheduleByToken(
   try {
     result = await createBooking(
       {
-        hostSlug: c.host.slug, eventSlug: c.event.slug, start: newStart,
+        hostSlug: c.team?.slug ?? c.host.slug, eventSlug: c.event.slug, start: newStart,
+        pick: c.event.mode === "host_choice" ? c.host.slug : undefined,
         name: c.attendee.name, email: c.attendee.email, answers: c.attendee.answers,
         timezone: c.attendee.timezone ?? undefined,
       },
-      { ...d, db, now: deps.now, google: deps.google, mailer: deps.mailer, replaces: { bookingId: c.booking.id, attendeeId: c.attendee.id, oldStart: c.booking.startsAt } },
+      { ...d, db, now: deps.now, google: deps.google, mailer: deps.mailer, replaces: { bookingId: c.booking.id, attendeeId: c.attendee.id, oldStart: c.booking.startsAt, hostId: c.host.id } },
     );
   } catch (e) {
     await restore();

@@ -6,6 +6,8 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const Query = z.object({
   host: z.string().min(1),
   event: z.string().min(1),
+  /** "Host a scelta": slug della persona scelta. */
+  pick: z.string().max(60).optional(),
   from: isoDate.optional(),
   to: isoDate.optional(),
 });
@@ -18,7 +20,7 @@ export async function GET(request: Request) {
   if (!parsed.success) {
     return Response.json({ error: "Parametri non validi" }, { status: 400 });
   }
-  const { host, event } = parsed.data;
+  const { host, event, pick } = parsed.data;
   const today = DateTime.now().toISODate()!;
   const from = parsed.data.from ?? today;
   const to = parsed.data.to ?? DateTime.fromISO(from).plus({ days: 13 }).toISODate()!;
@@ -29,7 +31,8 @@ export async function GET(request: Request) {
   }
 
   try {
-    const result = await loadSlots(host, event, { from, to });
+    const { assign: _assign, ...result } = await loadSlots(host, event, { from, to }, { pickHost: pick });
+    void _assign; // gli id interni degli host non escono dall'API
     return Response.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     if (e instanceof NotFoundError) return Response.json({ error: e.message }, { status: 404 });

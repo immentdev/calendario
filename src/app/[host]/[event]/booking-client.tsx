@@ -29,6 +29,11 @@ export function BookingClient(props: {
   hostTimezone: string;
   group: boolean;
   fields: Field[];
+  /** Eventi di team: come vengono assegnate le prenotazioni e chi c'è nel team. */
+  mode?: "solo" | "round_robin" | "collective" | "host_choice";
+  hosts?: { slug: string; name: string }[];
+  /** Riprogrammazione di un evento "host a scelta": la persona già scelta. */
+  pick?: string;
   /** Riprogrammazione: si sceglie solo il nuovo orario, i dati sono già noti. */
   reschedule?: { token: string };
 }) {
@@ -38,6 +43,9 @@ export function BookingClient(props: {
     const n = new Date();
     return new Date(n.getFullYear(), n.getMonth(), 1);
   });
+  const [chosen, setChosen] = useState<string | null>(props.pick ?? null);
+  const needsPick = props.mode === "host_choice";
+  const pick = needsPick ? chosen : null;
   const [slots, setSlots] = useState<Slot[] | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [day, setDay] = useState<string | null>(null);
@@ -61,10 +69,12 @@ export function BookingClient(props: {
 
   // Slot del mese visibile: l'API ragiona in giorni dell'host, quindi aggiungo un giorno di margine.
   useEffect(() => {
+    if (needsPick && !pick) return; // finché non si sceglie la persona non c'è nulla da caricare
     let cancelled = false;
     const from = new Date(month.getFullYear(), month.getMonth(), 0);
     const to = new Date(month.getFullYear(), month.getMonth() + 1, 1);
     const q = new URLSearchParams({ host: props.hostSlug, event: props.eventSlug, from: ymd(from), to: ymd(to) });
+    if (pick) q.set("pick", pick);
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setSlots(null);
     setLoadError(false);
@@ -90,7 +100,7 @@ export function BookingClient(props: {
     return () => {
       cancelled = true;
     };
-  }, [month, tz, props.hostSlug, props.eventSlug]);
+  }, [month, tz, props.hostSlug, props.eventSlug, needsPick, pick]);
 
   const byDay = useMemo(() => {
     const m = new Map<string, Slot[]>();
@@ -119,7 +129,7 @@ export function BookingClient(props: {
         body: JSON.stringify(
           props.reschedule
             ? { token: props.reschedule.token, start: slot.start }
-            : { host: props.hostSlug, event: props.eventSlug, start: slot.start, name, email, answers: values, website, timezone: tz },
+            : { host: props.hostSlug, event: props.eventSlug, pick: pick ?? undefined, start: slot.start, name, email, answers: values, website, timezone: tz },
         ),
       });
       const data = await res.json().catch(() => ({}));
@@ -143,11 +153,34 @@ export function BookingClient(props: {
 
   const input = "field";
 
+  if (needsPick && !pick) {
+    return (
+      <section aria-label="Scegli con chi" className="mt-6">
+        <h2 className="font-medium">Con chi vuoi parlare?</h2>
+        <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+          {(props.hosts ?? []).map((h) => (
+            <li key={h.slug}>
+              <button type="button" className="btn-secondary w-full !justify-start" onClick={() => { autoAdvances.current = 0; userNavigated.current = false; setChosen(h.slug); }}>
+                {h.name}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+    );
+  }
+
   return (
     <div className="mt-6 grid gap-8 md:grid-cols-[1fr_16rem]">
       <section aria-label="Scegli data e ora" className="max-w-md">
         {!slot && (
           <>
+            {needsPick && !props.reschedule && (
+              <p className="mb-3 text-sm">
+                Con <strong>{props.hosts?.find((h) => h.slug === pick)?.name}</strong>{" "}
+                <button type="button" className="link" onClick={() => { setChosen(null); setSlots(null); setDay(null); }}>cambia persona</button>
+              </p>
+            )}
             <div className="flex items-center justify-between">
               <h2 className="font-medium capitalize">{monthLabel}</h2>
               <div className="flex gap-1">

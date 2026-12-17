@@ -9,12 +9,17 @@ export type EventFormValues = {
   title: string; slug: string; description: string; kind: "one_to_one" | "group"; capacity: number; durationMin: number;
   bufferBeforeMin: number; bufferAfterMin: number; minNoticeHours: number; maxDaysAhead: number; dailyLimit: string; active: boolean;
   customFields: { key?: string; label: string; type: FieldType; required: boolean; options: string }[];
+  teamId: string | null;
+  mode: "solo" | "round_robin" | "collective" | "host_choice";
+  rrStrategy: "balanced" | "priority";
+  hostIds: string[];
 };
+export type TeamInfo = { id: string; name: string; slug: string; members: { userId: string; name: string; connected: boolean }[] };
 
 const slugify = (s: string) =>
   s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 
-export function EventForm({ id, hostSlug, initial }: { id: string | null; hostSlug: string; initial: EventFormValues }) {
+export function EventForm({ id, hostSlug, team, initial }: { id: string | null; hostSlug: string; team: TeamInfo | null; initial: EventFormValues }) {
   const router = useRouter();
   const [v, setV] = useState(initial);
   const [slugTouched, setSlugTouched] = useState(id !== null);
@@ -38,7 +43,7 @@ export function EventForm({ id, hostSlug, initial }: { id: string | null; hostSl
           options: f.type === "select" ? f.options.split(",").map((o) => o.trim()).filter(Boolean) : undefined,
         })),
       });
-      if (r.ok) return router.push("/dashboard/events");
+      if (r.ok) return router.push(team ? `/dashboard/teams/${team.id}` : "/dashboard/events");
       if (r.fields) { setErrors(r.fields); setFormError("Controlla i campi evidenziati."); } else setFormError(r.error ?? "Errore");
     });
   }
@@ -54,7 +59,7 @@ export function EventForm({ id, hostSlug, initial }: { id: string | null; hostSl
       </label>
       <label className="block text-sm font-medium">Indirizzo della pagina
         <div className="mt-1 flex items-center gap-1 text-sm font-normal text-imm-blue-mid">
-          <span>/{hostSlug}/</span>
+          <span className="shrink-0 whitespace-nowrap">/{hostSlug}/</span>
           <input className="field !mt-0" value={v.slug} onChange={(e) => { setSlugTouched(true); set("slug", e.target.value.toLowerCase()); }} />
         </div>
         {err("slug")}
@@ -64,7 +69,46 @@ export function EventForm({ id, hostSlug, initial }: { id: string | null; hostSl
         {err("description")}
       </label>
 
-      <fieldset className="text-sm">
+      {team && (
+        <fieldset className="space-y-3 text-sm">
+          <legend className="font-medium">Come assegniamo le prenotazioni</legend>
+          {([
+            ["round_robin", "Round robin", "Chi prenota sceglie un orario e noi assegniamo la persona del team libera in quel momento."],
+            ["collective", "Collettivo", "Partecipano tutte le persone scelte insieme: si offrono solo gli orari liberi per tutte."],
+            ["host_choice", "Host a scelta", "Chi prenota sceglie prima con chi parlare, poi l'orario."],
+          ] as const).map(([m, title, help]) => (
+            <label key={m} className="flex items-start gap-2">
+              <input type="radio" name="mode" className="mt-1" checked={v.mode === m} onChange={() => set("mode", m)} />
+              <span><span className="font-medium">{title}</span><br /><span className="text-imm-blue-mid">{help}</span></span>
+            </label>
+          ))}
+          {err("mode")}
+          {v.mode === "round_robin" && (
+            <div className="ml-6 space-y-1">
+              <label className="flex items-center gap-2"><input type="radio" name="rr" checked={v.rrStrategy === "balanced"} onChange={() => set("rrStrategy", "balanced")} /> Distribuisci in modo equo (a chi ha meno appuntamenti)</label>
+              <label className="flex items-center gap-2"><input type="radio" name="rr" checked={v.rrStrategy === "priority"} onChange={() => set("rrStrategy", "priority")} /> In ordine di priorità (Anna prima, poi Bruno…)</label>
+            </div>
+          )}
+          <div>
+            <div className="font-medium">Chi partecipa</div>
+            <ul className="mt-1 space-y-1">
+              {team.members.map((m) => (
+                <li key={m.userId}>
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={v.hostIds.includes(m.userId)}
+                      onChange={(e) => set("hostIds", e.target.checked ? [...v.hostIds, m.userId] : v.hostIds.filter((x) => x !== m.userId))} />
+                    {m.name}
+                    {!m.connected && <span className="text-xs text-imm-magenta-dark">· calendario non collegato: non riceverà prenotazioni</span>}
+                  </label>
+                </li>
+              ))}
+            </ul>
+            {err("hostIds")}
+          </div>
+        </fieldset>
+      )}
+
+      {!team && <fieldset className="text-sm">
         <legend className="font-medium">Tipo</legend>
         <div className="mt-1 flex flex-wrap gap-4">
           <label className="flex items-center gap-2"><input type="radio" name="kind" checked={v.kind === "one_to_one"} onChange={() => set("kind", "one_to_one")} /> Individuale (un ospite per slot)</label>
@@ -76,7 +120,7 @@ export function EventForm({ id, hostSlug, initial }: { id: string | null; hostSl
             {err("capacity")}
           </label>
         )}
-      </fieldset>
+      </fieldset>}
 
       <div className="grid grid-cols-2 gap-4 text-sm font-medium sm:grid-cols-3">
         <label>Durata (minuti)<input className="field" type="number" min={5} value={v.durationMin} onChange={num("durationMin")} />{err("durationMin")}</label>

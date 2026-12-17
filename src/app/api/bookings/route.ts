@@ -12,6 +12,7 @@ import { NotFoundError } from "@/lib/availability/load";
 const Body = z.object({
   host: z.string().min(1),
   event: z.string().min(1),
+  pick: z.string().max(60).optional(),
   start: z.string().datetime(),
   name: z.string(),
   email: z.string(),
@@ -30,6 +31,7 @@ export async function POST(request: Request) {
     const r = await createBooking({
       hostSlug: body.data.host,
       eventSlug: body.data.event,
+      pick: body.data.pick,
       start: new Date(body.data.start),
       name: body.data.name,
       email: body.data.email,
