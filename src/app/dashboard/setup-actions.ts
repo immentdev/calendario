@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { auth } from "@/auth";
+import { setEventActive } from "@/lib/teams";
 import {
   NotFoundError, SetupValidationError, SlugTakenError, addOverride, createStandardEvents, removeOverride,
   saveEventType, setWeeklyAvailability, type EventInputType, type Weekly,
@@ -60,5 +61,12 @@ export async function removeOverrideAction(id: string) {
   return run(async (uid) => {
     await removeOverride(uid, id);
     revalidatePath("/dashboard/availability");
+  });
+}
+
+export async function setEventActiveAction(id: string, active: boolean) {
+  return run(async (uid) => {
+    if (!(await setEventActive(uid, id, active))) return { ok: false, error: "Evento non trovato." };
+    revalidatePath("/dashboard", "layout");
   });
 }

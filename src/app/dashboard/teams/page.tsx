@@ -16,7 +16,6 @@ export default async function TeamsPage() {
 
   return (
     <main className="mx-auto w-full max-w-3xl px-4 py-8">
-      <Link href="/dashboard" className="link text-sm">← Dashboard</Link>
       <h1 className="heading mt-2 text-2xl">Team</h1>
       <p className="mt-1 text-sm text-imm-blue-mid">
         Un team ha un indirizzo pubblico suo e più persone dietro: gli eventi del team possono assegnare chi risponde (round robin),
