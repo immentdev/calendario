@@ -3,3 +3,6 @@
 
 [build.environment]
   NODE_VERSION = "22"
+  # Il controllo dei segreti di Netlify scambia per segreti valori pubblici che compaiono
+  # nel codice (dominio, email admin, ID client Google). I veri segreti restano sotto controllo.
+  SECRETS_SCAN_OMIT_KEYS = "ADMIN_EMAILS,ALLOWED_DOMAIN,AUTH_GOOGLE_ID"
